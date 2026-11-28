@@ -214,6 +214,10 @@ changes against a mock page. Three things need a signed-in look: Steam's buy box
 reading your buy orders, and loading a large inventory in full for **Price all**. If the price
 does not go in, the panel says so and shows the number to type.
 
+Steam's newer item panel in the inventory (drawn by React, seen from 28 November 2026) was tested
+on a public inventory, signed out. Your own inventory's panel adds the gem value and the Sell
+button, which still need a signed-in look.
+
 The Booster Pack Creator panel was tested against a mock of the creator page, built the way
 Steam's own page script sets it up, with some prices captured from the live market. Where it sits
 on the real page, and that it reads your games and gems there, still need a signed-in look.
