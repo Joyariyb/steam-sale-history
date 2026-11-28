@@ -16,6 +16,11 @@ const names = ['DAY', 'MIN_ASK', 'RECENT_DAYS', 'HOLD_DAYS', 'CARD_FEES', 'amoun
 const h = new Function(src.slice(start, end) + '\nreturn { ' + names.join(', ') + ' };')();
 const w = h.CARD_FEES;
 
+// No two of the script's functions share a name: every caller would get the later one, as the
+// inventory's drawGems once got the Cheap gems tab's and broke its panel.
+const declared = [...src.matchAll(/^ {2}(?:async )?function (\w+)/gm)].map(m => m[1]);
+assert.deepStrictEqual(declared.filter((n, i) => declared.indexOf(n) !== i), [], 'no function name declared twice');
+
 // Money in a named currency, and a fallback for one that is not in the table.
 assert.strictEqual(h.centsText(21, 17), 'A$0.17');
 assert.strictEqual(h.centsText(3, 5), '0.05€');

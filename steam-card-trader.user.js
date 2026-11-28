@@ -2942,7 +2942,7 @@
     v.replaceChildren();
     if (view.tab === 'paid') drawLedger(v);
     else if (view.tab === 'set') drawSettings(v);
-    else if (view.tab === 'gems') drawGems(v);
+    else if (view.tab === 'gems') drawGemTab(v);
     else drawBuy(v);
   }
 
@@ -3371,7 +3371,8 @@
     dash.querySelector('.sct-notes').replaceChildren(...notes.map(t => el('div', { class: 'sct-note', text: t })));
   }
 
-  function drawGems(v) {
+  // The Cheap gems tab. Not drawGems: that one draws the gem value in the inventory's panel.
+  function drawGemTab(v) {
     const d = loadGems(), go = gemOpts(), s = d.sack;
     const num = (key, label) => el('label', { class: 'sct-dim' }, label + ' ',
       el('input', { type: 'number', min: GEM_OPTS[key][1], value: go[key], 'aria-label': label,
