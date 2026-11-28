@@ -11,7 +11,7 @@ const names = ['DAY', 'MIN_ASK', 'RECENT_DAYS', 'HOLD_DAYS', 'CARD_FEES', 'amoun
   'medianLevel', 'bookLevels', 'askToClear', 'planFlip', 'fmtDays', 'daysText', 'fmtSpan', 'moneyLike', 'parseMoney',
   'SACK_GEMS', 'SACK_HASH', 'unescapeHtml', 'creatorGames', 'jsonEnd', 'parseCreatorInit', 'boosterHash', 'bookTops', 'gemCents',
   'packNet', 'packVerdict', 'MARKET_DAYS', 'packMarket', 'packHidden', 'packCap', 'packTag', 'signedCents', 'recentSales', 'lastSale',
-  'sortPacks', 'rankPacks', 'listingOf', 'ownListing'];
+  'sortPacks', 'rankPacks', 'listingOf', 'ownListing', 'cardRecord', 'cardCurrencies'];
 const h = new Function(src.slice(start, end) + '\nreturn { ' + names.join(', ') + ' };')();
 const w = h.CARD_FEES;
 
@@ -447,5 +447,24 @@ assert.strictEqual(h.ownListing([link('x-Other'), { appid: '730', hash: 'StatTra
   'StatTrak™ AK-47 | Redline (Field-Tested)');
 assert.strictEqual(h.ownListing([], 'Anything'), null);
 assert.strictEqual(h.ownListing(null, 'Anything'), null);
+
+// A scanned card's record. Its orders and its sales come from two lookups, and Steam prices a
+// signed-out lookup in the currency of the country it comes from, so a VPN that goes off between
+// them gets two currencies: no record then. Figures from 1867240-Driver on 2026-11-29, in A$.
+const driverBook = { eCurrency: 21, cBuyOrders: 900, cSellOrders: 1140, rgCompactBuyOrders: [22, 17, 21, 555], rgCompactSellOrders: [28, 1, 29, 2] };
+const driverSales = { ecurrency: 21, prices: [{ time: (now - 3600000) / 1000, price_median: 0.2646, purchases: 16 }] };
+const driver = h.cardRecord(driverBook, driverSales, now);
+assert.strictEqual(driver.cur, 21);
+assert.deepStrictEqual([driver.cb, driver.cs, driver.bb, driver.aa], [900, 1140, [22, 17, 21, 555], [28, 1, 29, 2]]);
+assert.deepStrictEqual(h.unpackLevels(driver.lv), [{ c: 26, v: 16, r: 16, m: 1 }]);
+assert.throws(() => h.cardRecord(driverBook, Object.assign({}, driverSales, { ecurrency: 9 }), now),
+  /orders in AUD and its sales in NOK/);
+assert.strictEqual(h.cardRecord(driverBook, { prices: driverSales.prices }, now).cur, 21);   // history silent on its currency
+assert.deepStrictEqual(h.cardRecord(driverBook, null, now).lv, []);
+
+// Cards on file by the currency they are priced in. Failed lookups count in none.
+assert.deepStrictEqual(h.cardCurrencies({ a: { cur: 9 }, b: { cur: 9 }, c: { cur: 21 }, d: { err: 'x' }, e: { cur: 21, err: 'x' } }),
+  { 9: 2, 21: 1 });
+assert.deepStrictEqual(h.cardCurrencies(null), {});
 
 console.log('trader helpers: all passed');
