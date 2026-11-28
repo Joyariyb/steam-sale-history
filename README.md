@@ -233,6 +233,10 @@ so cards under about 10 cents cannot clear the fees. The scan range starts at 15
 - Lookups go wherever the browser sends them, so with a browser VPN on they come from the VPN's
   address, not yours. Steam then answers in that country's currency. The ranking still holds, and
   each card's page works the exact price out in your own currency.
+- The table is in one currency: the one the last scan's lookups came back in. If Steam switches
+  currency partway through a scan, because the VPN went off or changed country, the scan stops and
+  says so. A card on file in another currency is left out of the table, and the next scan looks it
+  up again.
 - Steam's Subscriber Agreement forbids using a proxy to hide where you are, and forbids scripts
   that act for you. That is why nothing here places an order, and why the card panel warns when
   a VPN still looks to be on. Turn it off before buying.
