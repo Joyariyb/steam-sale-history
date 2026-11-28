@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam Card Trader
 // @namespace    joey.steam-tools
-// @version      1.1.3
+// @version      1.1.4
 // @description  Buy side and sell side for trading cards. On the market: a scanner that ranks cards worth a buy order after fees, and a helper on each card's page that sets the price in Steam's buy dialog. In the inventory: Sale History's panel, with the lowest price that still profits on what you paid, and a scan that prices every card you hold. On the Booster Pack Creator: which of your games makes a pack worth more than its gems.
 // @author       Joey
 // @homepageURL  https://github.com/Joyariyb/steam-sale-history
@@ -637,18 +637,25 @@
   // games can go months between sales, so a week would leave out packs that do sell.
   const MARKET_DAYS = 365;
 
-  // Whether a looked-up pack sells on the market. 'live' when someone has a buy order for it, or
-  // some sold in the last year (sy). 'gone' when the market has no packs of the game at all.
-  // 'empty' when nobody is selling or buying it and none sold in the last year. 'unsold' when it
-  // is listed, but nobody has a buy order and none sold in the last year. 'unsure' when there are
-  // no buy orders and the year's sales are not looked up yet. null when it is not looked up.
+  // Whether a looked-up pack trades on the market. A buy order alone shows nothing: on a pack
+  // nobody can sell, buy orders pile up and never fill. 'live' when some sold in the last year
+  // (sy), or some are listed and some wanted right now. 'unsold' when it is listed, but nobody has
+  // a buy order and none sold in the last year. 'none' when none are listed and none sold in the
+  // last year, whatever the buy orders. 'gone' when the market has no packs of the game at all.
+  // 'unsure' when the year's sales would decide it and are not looked up yet. null when it is not
+  // looked up.
   function packMarket(r) {
     if (!r || r.err) return null;
     if (r.none) return 'gone';
-    if (r.b > 0) return 'live';
+    if (r.sy > 0 || (r.a > 0 && r.b > 0)) return 'live';
     if (r.sy == null) return 'unsure';
-    if (r.sy > 0) return 'live';
-    return r.a > 0 ? 'unsold' : 'empty';
+    return r.a > 0 ? 'unsold' : 'none';
+  }
+
+  // Whether a row stays out of the pack table unless asked for: none are listed and none sold in
+  // the last year, so its pack may not be sellable at all.
+  function packHidden(x) {
+    return !!x && (x.market === 'none' || x.market === 'gone');
   }
 
   // What packs have been selling for, in cents: the median of the last week's sales, or of the
@@ -662,7 +669,7 @@
   // A row's tag: what its pack nets, or why it is not ranked. A pack that pays only once listed
   // is 'stale' when none sold in the last year: its listings are not selling.
   function packTag(x) {
-    if (x.market === 'gone' || x.market === 'empty' || x.market === 'unsold') return x.market;
+    if (x.market === 'gone' || x.market === 'none' || x.market === 'unsold') return x.market;
     const v = packVerdict(x.net);
     return v === 'listed' && x.r.sy === 0 ? 'stale' : v;
   }
@@ -717,15 +724,17 @@
     });
   }
 
-  // Each of the creator's games with its looked-up pack, whether that pack sells on the market,
-  // and what a pack nets, best first. Only a pack that sells is set against its gems. recs, by
-  // appid: {b: best buy order, a: cheapest listing, in cents, and once looked up s7 and sy: units
-  // sold in the last week and year, m7 and my: their medians}, or {err} or {none} when there is
-  // no order book to go on.
+  // Each of the creator's games with its looked-up pack, whether that pack trades on the market,
+  // and what a pack nets, best first. A pack that trades is set against its gems, and so is one
+  // with none listed or sold, for when its hidden row is asked for. recs, by appid: {b: best buy
+  // order, a: cheapest listing, in cents, and once looked up s7 and sy: units sold in the last
+  // week and year, m7 and my: their medians}, or {err} or {none} when there is no order book to
+  // go on.
   function rankPacks(games, recs, perGem, w) {
     const rows = games.map(g => {
       const r = (recs && recs[g.appid]) || null, market = packMarket(r);
-      const net = market === 'live' && perGem != null ? packNet(g.gems, r.b, r.a, perGem, w, packCap(r)) : null;
+      const priced = market === 'live' || market === 'none';
+      const net = priced && perGem != null ? packNet(g.gems, r.b, r.a, perGem, w, packCap(r)) : null;
       return { g, r, market, net };
     });
     return sortPacks(rows, 'now', -1);
@@ -941,9 +950,11 @@
     .sct-pb { padding: 10px 12px 12px; }
     .sct-psum { margin: 0 0 8px; color: #fff; }
     .sct-psum:empty { display: none; }
+    .sct-psum a.sct-pall { white-space: nowrap; }
     .sct-ptable { overflow-x: auto; }
     .sct-packs .sct-t td.name { max-width: 290px; }
     .sct-packs .sct-t tr.cool td { opacity: .5; }
+    .sct-packs .sct-t tr.sus td.name a { color: ${GREY}; }
     .sct-pfoot { margin: 10px 0 0; color: ${GREY}; font-size: 12px; }
     .sct-bad { color: #e06b5c; }
     .sct-tag.lose { color: #e06b5c; border-color: #6b2f28; background: rgba(224,107,92,.1); }
@@ -3227,7 +3238,7 @@
     ['ask', 'Listing', 'The cheapest pack for sale, and how many are listed.'],
     ['listed', 'List it', 'Listed one cent under the cheapest listing, but never above what packs have sold for: what you keep after fees, less the gems, once it sells.'],
     ['sold', 'Sold, 7 days', 'Packs sold in the last 7 days, and the price half of them went at or under. When none sold this week, how many sold in the last ' +
-      `year. Looked up for the top ${PACK_TOP} rows, and for every pack with no buy orders or that would pay listed.`],
+      `year. Looked up for the top ${PACK_TOP} rows, and for every pack with none listed, no buy orders, or a listing that would pay.`],
     ['', '', ''],
   ];
   const VERDICTS = {
@@ -3236,12 +3247,14 @@
     even: ['wait', 'Breaks even', 'A pack fetches about what its gems would.'],
     loses: ['lose', 'Loses money', 'The gems are worth more sold as gems than made into this pack.'],
     gone: ['off', 'Not on the market', 'Steam\'s market has no packs of this game. A pack you make would have no one to sell to.'],
-    empty: ['off', 'Not on the market', 'Nobody is selling or buying this pack, and none sold in the last year. A pack you make would have no one to sell to.'],
+    none: ['off', 'Can\'t sell?', 'None are listed and none sold in the last year, so packs of this game may not be sellable at all. ' +
+      'A buy order is no proof: on a pack nobody can sell, orders sit unfilled.'],
     unsold: ['off', 'Not selling', 'Some are listed, but nobody has a buy order and none sold in the last year. A pack you list may never sell.'],
     stale: ['off', 'Not selling', 'Listed, it would pay, but none sold in the last year, and no buy order covers the gems. A pack you list may never sell.'],
   };
   const packJob = { running: false, stop: false, done: 0, total: 0, note: '', error: '', what: 'ranking', draw: () => drawPackStatus() };
-  const packView = { sort: 'now', dir: -1 };
+  // all: whether the table shows the packs with none listed and none sold, hidden at first.
+  const packView = { sort: 'now', dir: -1, all: false };
   let packBox = null, packData = null, creatorText = null, creatorSig = '';
 
   // What was looked up, kept in local storage: {gem: {t, bid, ask, cur}, games: {appid: {t,
@@ -3388,13 +3401,13 @@
         drawPackStatus();
       }
       // Past sales, one lookup each that holds the whole history: for the rows at the top; for
-      // every pack nobody has a buy order for, which is on the market only if some sold in the
-      // last year; and for every pack whose listing would show a profit, which is never priced
-      // above what packs sold for. Each is a much larger lookup.
+      // every pack with none listed or nobody buying, which trades only if some sold in the last
+      // year; and for every pack whose listing would show a profit, which is never priced above
+      // what packs sold for. Each is a much larger lookup.
       const fees = scanFees(d.gem.cur);
       const ranked = rankPacks(games, packRecs(info, d), gemCents(d.gem.bid, fees), fees);
-      const check = ranked.filter(x => x.market && x.market !== 'gone' && (!(x.r.b > 0) || (x.net && x.net.listed > 0)));
-      const top = [...new Set(ranked.filter(x => x.net).slice(0, PACK_TOP).concat(check))]
+      const check = ranked.filter(x => x.market && x.market !== 'gone' && (!(x.r.a > 0 && x.r.b > 0) || (x.net && x.net.listed > 0)));
+      const top = [...new Set(ranked.filter(x => x.net && !packHidden(x)).slice(0, PACK_TOP).concat(check))]
         .filter(x => !(x.r.ht && x.r.sy != null && Date.now() - x.r.ht < PACK_FRESH && x.r.hc === d.gem.cur));
       packJob.total += top.length;
       for (const x of top) {
@@ -3471,11 +3484,11 @@
     packBox.querySelector('.sct-notes').replaceChildren(...notes.map(t => el('div', { class: 'sct-note', text: t })));
   }
 
-  // One plain paragraph on what the table says.
-  function packSummary(info, ranked, cur, priced) {
+  // One plain paragraph on what the table says. all: whether the hidden rows are in the table.
+  function packSummary(info, ranked, cur, priced, all) {
     const n = info.games.length;
     if (!priced) return `${n} of your games can be made into booster packs. Rank them to see which packs are worth more than their gems.`;
-    const known = ranked.filter(x => packVerdict(x.net));
+    const known = ranked.filter(x => x.market === 'live' && packVerdict(x.net));
     const of = v => ranked.filter(x => packTag(x) === v);
     const pays = of('pays'), listed = of('listed'), loses = of('loses');
     // Why a pack cannot be made right now: one a game a day, and only tradable gems make a pack that sells.
@@ -3497,15 +3510,21 @@
     }
     if (listed.length) parts.push(`${listed.length} only ${listed.length === 1 ? 'pays' : 'pay'} if listed and bought.`);
     if (loses.length) parts.push(`${loses.length} ${loses.length === 1 ? 'loses' : 'lose'} money either way.`);
-    const count = (...m) => ranked.filter(x => m.includes(x.market)).length;
-    const off = count('gone', 'empty'), unsure = count('unsure'), todo = ranked.filter(x => !x.r).length;
+    const hid = ranked.filter(packHidden).length, unsure = ranked.filter(x => x.market === 'unsure').length, todo = ranked.filter(x => !x.r).length;
     const idle = of('unsold').length + of('stale').length;
-    if (off) parts.push(`${off} ${off === 1 ? 'is' : 'are'} not on the market.`);
     if (idle) parts.push(`${idle} ${idle === 1 ? 'is' : 'are'} listed but not selling: none sold in the last year, and no buy order covers the gems.`);
-    if (unsure) parts.push(`${unsure} ${unsure === 1 ? 'has' : 'have'} no buy orders and still ${unsure === 1 ? 'needs its' : 'need their'} sales looked up.`);
+    if (unsure) parts.push(`${unsure} still ${unsure === 1 ? 'needs its' : 'need their'} sales looked up.`);
     if (todo) parts.push(`${todo} not looked up yet.`);
+    if (hid) {
+      parts.push(all ? `Showing the ${hid === 1 ? 'one' : hid} with none listed and none sold in the last year, which may not be sellable at all.`
+        : `${hid} ${hid === 1 ? 'is' : 'are'} hidden: none listed and none sold in the last year, so ${hid === 1 ? 'it' : 'they'} ` +
+          'may not be sellable at all, whatever the buy orders say.');
+    }
     return parts.join(' ');
   }
+
+  // A day the way the browser's language writes one: "3 Mar 2026", "Mar 3, 2026".
+  const dayOf = t => new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
 
   // What a row needs to say about its pack's market, or ''.
   function marketNote(x) {
@@ -3513,12 +3532,12 @@
     if (!r) return 'Not looked up yet';
     if (r.err) return r.err;
     if (market === 'gone') return 'Steam\'s market has no packs of this game';
-    if (market === 'empty') return 'Nobody selling or buying, none sold in a year';
+    if (market === 'none') return r.lt ? `None listed, none sold since ${dayOf(r.lt)}` : 'None listed, none ever sold';
     if (market === 'unsold') return 'Listed, but no buy orders or sales in a year';
-    if (market === 'unsure') return r.hx ? 'No buy orders, sales did not load: Rank again' : 'No buy orders, sales not looked up yet';
+    if (market === 'unsure') return (r.a > 0 ? 'No buy orders' : 'None listed') + (r.hx ? ', sales did not load: Rank again' : ', sales not looked up yet');
     if (packTag(x) === 'stale') return 'Pays only if listed, but none sold in a year';
-    if (r.b > 0) return r.a > 0 ? '' : 'None listed: it sells straight to the buy order';
-    return r.a > 0 ? '' : 'None listed or wanted now, though some sold';
+    if (r.a > 0) return '';
+    return (r.b > 0 ? 'None listed now' : 'None listed or wanted now') + (r.lt ? `, the last sold ${dayOf(r.lt)}` : '');
   }
 
   function drawPackTable() {
@@ -3534,8 +3553,16 @@
     const $ = c => centsText(cur, c);
     const perGem = d.gem ? gemCents(d.gem.bid, fees) : null;
     const ranked = rankPacks(info.games, packRecs(info, d), perGem, fees);
-    const rows = packView.sort === 'now' && packView.dir < 0 ? ranked : sortPacks(ranked, packView.sort, packView.dir);
-    sum.textContent = packSummary(info, ranked, cur, !!d.gem);
+    // Packs with none listed and none sold stay out unless asked for: one may yet be an outlier that sells.
+    const hid = ranked.filter(packHidden).length, shown = packView.all ? ranked : ranked.filter(x => !packHidden(x));
+    const rows = packView.sort === 'now' && packView.dir < 0 ? shown : sortPacks(shown, packView.sort, packView.dir);
+    sum.replaceChildren(packSummary(info, ranked, cur, !!d.gem, packView.all));
+    if (d.gem && hid) {
+      sum.append(' ', el('a', {
+        class: 'sct-pall', text: packView.all ? 'Hide them' : 'Show them',
+        onclick: () => { packView.all = !packView.all; drawPackTable(); },
+      }));
+    }
     const sortBy = key => {
       if (packView.sort === key) packView.dir = -packView.dir;
       else { packView.sort = key; packView.dir = key === 'name' ? 1 : -1; }
@@ -3556,7 +3583,6 @@
         `. Keep ${$(net.keepListed)} after fees,${cost}.` + (v === 'stale' ? ' None sold in the last year.' : '');
     };
     // Last week's sales; when none sold this week, the year's; the last sale in the tooltip.
-    const when = t => new Date(t).toLocaleDateString([], { day: 'numeric', month: 'short', year: 'numeric' });
     const soldCell = r => {
       if (!r || r.s7 == null) return el('td', {}, blank());
       const same = r.hc === cur, kids = [el('b', { class: r.s7 ? '' : 'sct-warn', text: r.s7.toLocaleString() })];
@@ -3565,14 +3591,14 @@
       const tip = [`${r.s7.toLocaleString()} sold in the last 7 days` + (r.s7 && r.m7 && same ? `, half at or under ${$(r.m7)}` : '') + '.'];
       if (r.sy != null) {
         tip.push(`${r.sy.toLocaleString()} in the last year` + (r.sy && r.my && same ? `, half at or under ${$(r.my)}` : '') + '.');
-        tip.push(r.lt ? `The last sold on ${when(r.lt)}` + (r.lp && same ? `, at ${$(r.lp)}` : '') + '.' : 'None has ever sold.');
+        tip.push(r.lt ? `The last sold on ${dayOf(r.lt)}` + (r.lp && same ? `, at ${$(r.lp)}` : '') + '.' : 'None has ever sold.');
       }
       return el('td', { title: tip.join(' ') }, kids);
     };
     const goo = info.goo;
     const body = rows.map(x => {
       const { g, r, net, market } = x;
-      const v = packTag(x), tag = v && VERDICTS[v], book = !!market && market !== 'gone';
+      const v = packTag(x), tag = v && VERDICTS[v], book = !!market && market !== 'gone', hide = packHidden(x);
       const notes = [];
       if (g.cool) notes.push(g.at ? `Made today, next from ${g.at}` : 'Made today: one pack a game a day');
       if (goo && goo.tradable != null && g.gems > goo.tradable) {
@@ -3582,15 +3608,16 @@
       const said = marketNote(x);
       if (said) notes.push(said);
       const cost = net ? ` less ${$(Math.round(net.cost))} of gems` : '';
-      return el('tr', { class: g.cool ? 'cool' : '' },
+      return el('tr', { class: [g.cool ? 'cool' : '', hide ? 'sus' : ''].join(' ').trim() },
         el('td', { class: 'name', title: g.name },
           el('a', { href: cardUrl((r && r.h) || boosterHash(g.appid, g.name)), target: '_blank', rel: 'noopener', text: g.name }),
           notes.length ? el('i', { title: notes.join('\n'), text: notes.join(' · ') }) : null),
         el('td', {}, el('b', { text: g.gems.toLocaleString() }), perGem != null ? blank(` ${$(Math.round(g.gems * perGem))}`) : null),
         el('td', {}, book && r.b ? [el('b', { text: $(r.b) }), blank(` ×${r.cb.toLocaleString()}`)] : blank(book ? 'none' : '')),
-        el('td', {}, signed(net && net.now, net && net.keepNow != null ? `Keep ${$(net.keepNow)} after fees,${cost}` : '')),
+        el('td', {}, signed(net && net.now, net && net.keepNow != null ? `Keep ${$(net.keepNow)} after fees,${cost}` +
+          (hide ? ', if one can be sold at all: none are listed and none sold in the last year' : '') : '', hide)),
         el('td', {}, book && r.a ? [el('b', { text: $(r.a) }), blank(` ×${r.cs.toLocaleString()}`)] : blank(book ? 'none' : '')),
-        el('td', {}, signed(net && net.listed, net && net.listAt ? listTip(r, net, v, cost) : '', v === 'stale')),
+        el('td', {}, signed(net && net.listed, net && net.listAt ? listTip(r, net, v, cost) : '', v === 'stale' || hide)),
         soldCell(r),
         el('td', {}, tag ? el('span', { class: 'sct-tag ' + tag[0], title: tag[2], text: tag[1] }) : null));
     });
@@ -3598,7 +3625,9 @@
     foot.textContent = 'Research only: this never makes, lists or buys a pack. Make one with Steam\'s own button above, then sell it from ' +
       'your inventory. ' + (d.gem ? `Gems count at what a Sack of Gems (${SACK_GEMS.toLocaleString()} gems) fetches sold to its best buy order ` +
       `of ${$(d.gem.bid)}, after fees: ${$(Math.round(perGem * SACK_GEMS))} a sack.` + (d.gem.ask ? ` Buying a sack costs ${$(d.gem.ask)}.` : '') + ' ' : '') +
-      'A pack is ranked only if it sells on the market: someone has a buy order for it, or some sold in the last year. ' +
+      'A pack is ranked only if it trades on the market: some sold in the last year, or some are listed and some wanted right now. ' +
+      'A buy order alone is not enough, since on a pack nobody can sell, orders sit unfilled. Packs with none listed and none ' +
+      'sold in the last year are hidden unless you show them. ' +
       '"List it" never prices a pack above what packs sold for: the median of the last 7 days, or of the year if none sold this week. ' +
       'Prices are looked up without your Steam sign-in and kept for an hour.';
   }
