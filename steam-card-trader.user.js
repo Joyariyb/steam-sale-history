@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam Card Trader
 // @namespace    joey.steam-tools
-// @version      1.1.4
+// @version      1.1.5
 // @description  Buy side and sell side for trading cards. On the market: a scanner that ranks cards worth a buy order after fees, and a helper on each card's page that sets the price in Steam's buy dialog. In the inventory: Sale History's panel, with the lowest price that still profits on what you paid, and a scan that prices every card you hold. On the Booster Pack Creator: which of your games makes a pack worth more than its gems.
 // @author       Joey
 // @homepageURL  https://github.com/Joyariyb/steam-sale-history
@@ -474,6 +474,30 @@
       kind, buy, sell, net, profit, roi: profit / buy, maxPay, top, low, ahead, avail, fillDays, sellDays, cycle, qty,
       perMonth: isFinite(cycle) ? profit * 30 / cycle : 0, perDay: total / 30, sellFlow, median: medianLevel(levels),
     };
+  }
+
+  // One card's record, small enough to store, from its order book and its sales history
+  // (QueryPriceHistory's answer). Steam prices a signed-out lookup in the currency of the
+  // country it comes from, so a VPN that goes off or changes country between the two
+  // lookups gets them in two currencies: then there is no record to make.
+  function cardRecord(book, ph, now) {
+    const hc = ph && ph.ecurrency;
+    if (hc && book.eCurrency && hc !== book.eCurrency) {
+      throw new Error(`Steam priced this card's orders in ${currencyOf(book.eCurrency)[2]} and its sales in ${currencyOf(hc)[2]}.`);
+    }
+    return {
+      cur: book.eCurrency, cb: book.cBuyOrders || 0, cs: book.cSellOrders || 0,
+      bb: (book.rgCompactBuyOrders || []).slice(0, 24), aa: (book.rgCompactSellOrders || []).slice(0, 40),
+      lv: packLevels(priceLevels(apiPoints(ph && ph.prices), now)),
+    };
+  }
+
+  // The scanned cards that were looked up fine, counted by the currency they are priced in:
+  // {currency number: cards}.
+  function cardCurrencies(cards) {
+    const out = {};
+    for (const r of Object.values(cards || {})) if (r && !r.err && r.cur) out[r.cur] = (out[r.cur] || 0) + 1;
+    return out;
   }
 
   // "now", "2.5 d", "14 d", "90+ d", "never".
@@ -1119,11 +1143,7 @@
     if (!book) throw new Error('Steam sent no order book for this card.');
     if (between) await between();
     const ph = await marketCall(anon, '/market/actions', 'QueryPriceHistory', 753, hash);
-    return {
-      cur: book.eCurrency, cb: book.cBuyOrders || 0, cs: book.cSellOrders || 0,
-      bb: (book.rgCompactBuyOrders || []).slice(0, 24), aa: (book.rgCompactSellOrders || []).slice(0, 40),
-      lv: packLevels(priceLevels(apiPoints(ph && ph.prices), Date.now())),
-    };
+    return cardRecord(book, ph, Date.now());
   }
 
   const cardOf = rec => ({ bids: bookLevels(rec.bb), asks: bookLevels(rec.aa), levels: unpackLevels(rec.lv) });
@@ -2718,7 +2738,9 @@
     Object.assign(scan, { running: true, stop: false, done: 0, total: 0, note: 'Finding the most-traded cards…', error: '' });
     drawStatus();
     const gap = () => hold(o.gap);
-    let failed = 0;
+    // The currency this run's lookups come back in, once one has answered. Until then nothing
+    // on file is reused: a VPN turned on or off since the last scan changes it.
+    let failed = 0, runCur = 0;
     try {
       const found = [], seen = new Set();
       for (let start = 0; found.length < o.cards; start += 100) {
@@ -2740,14 +2762,21 @@
       scan.total = found.length;
       for (const f of found) {
         const old = data.cards[f.h];
-        // Looked up within the hour and fine: a stopped scan picks up where it left off.
-        if (!(old && !old.err && Date.now() - old.t < 3600000)) {
+        // Looked up within the hour, fine, and in this run's currency: a stopped scan picks up
+        // where it left off.
+        if (!(runCur && old && !old.err && old.cur === runCur && Date.now() - old.t < 3600000)) {
           scan.note = f.g ? `${f.g} · ${f.n}` : f.n;
           drawStatus();
           try {
             const rec = await lookup(state, () => loadCard(true, f.h, gap));
+            if (runCur && rec.cur !== runCur) {
+              const err = new Error(`Steam started pricing cards in ${currencyOf(rec.cur)[2]} instead of ${currencyOf(runCur)[2]} ` +
+                'partway through, as it does when a VPN goes off or changes country, so the scan stopped. Check the VPN, then scan again.');
+              err.fatal = true;
+              throw err;
+            }
             data.cards[f.h] = Object.assign(rec, f, { t: Date.now() });
-            data.cur = rec.cur;
+            runCur = data.cur = rec.cur;
             failed = 0;
           } catch (e) {
             if (e === STOP || e.fatal) throw e;
@@ -2764,6 +2793,11 @@
     } catch (e) {
       if (e !== STOP) scan.error = e.message;
     }
+    // Cards priced in another currency than this run's cannot share its table, and the next
+    // scan looks them up again anyway.
+    if (runCur) {
+      for (const h of Object.keys(data.cards)) if (!data.cards[h].err && data.cards[h].cur !== runCur) delete data.cards[h];
+    }
     if (scan.done) data.t = Date.now();
     saveScan();
     Object.assign(scan, { running: false, stop: false, note: '' });
@@ -2776,11 +2810,12 @@
   }
 
   // Every scanned card with an order worth placing under the current settings and filters.
+  // The table is in one currency, the last scan's: a card priced in another is left out.
   function buyRows() {
     const d = loadScan(), o = opts(), fees = scanFees(d.cur), mine = ledger();
     const rows = [];
     for (const rec of Object.values(d.cards)) {
-      if (rec.err || !rec.lv) continue;
+      if (rec.err || !rec.lv || rec.cur !== d.cur) continue;
       const plan = planFlip(cardOf(rec), o, fees);
       if (!plan || plan.perDay < o.minPerDay) continue;
       if (view.kind && plan.kind !== view.kind) continue;
@@ -2845,6 +2880,13 @@
       notes.push(`These prices are in ${currencyOf(d.cur)[2]}, not your wallet's ${currencyOf(w.cur)[2]}: Steam saw the scan come from another ` +
         `country, which is what a VPN does. The ranking still holds. Each card's own page works out the exact price in ${currencyOf(w.cur)[2]}.`);
     }
+    const by = cardCurrencies(d.cards), other = Object.keys(by).map(Number).filter(c => c !== d.cur);
+    const off = other.reduce((sum, c) => sum + by[c], 0);
+    if (off && !scan.running) {
+      notes.push(`${off} ${off === 1 ? 'card' : 'cards'} on file ${off === 1 ? 'is' : 'are'} priced in ${other.map(c => currencyOf(c)[2]).join(' and ')} ` +
+        `and left out, since this table is in ${currencyOf(d.cur)[2]}. Steam prices each lookup in the currency of the country it comes from, ` +
+        'so a VPN going on or off between scans mixes them. Scan again to look them up afresh.');
+    }
     if (scan.running) notes.push('Keep this tab in view while it scans. Browsers slow a hidden tab to about one lookup a minute.');
     dash.querySelector('.sct-notes').replaceChildren(...notes.map(t => el('div', { class: 'sct-note', text: t })));
   }
@@ -2889,13 +2931,14 @@
   function drawTable() {
     const wrap = dash && dash.querySelector('.sct-tablewrap');
     if (!wrap) return;
-    const d = loadScan(), o = opts(), rows = buyRows(), n = Object.keys(d.cards).length;
+    const d = loadScan(), o = opts(), rows = buyRows(), n = cardCurrencies(d.cards)[d.cur] || 0;
     const $ = c => centsText(d.cur || wallet().cur || 1, c);
     const paid = c => centsText(wallet().cur || d.cur, c);
     dash.querySelector('.sct-rule').textContent = `Orders that profit ${$(o.minProfit)} or more, on cards selling ${o.minPerDay} or more a day.`;
     if (!rows.length) {
       wrap.replaceChildren(el('div', { class: 'sct-empty', text: scan.running ? 'Orders show up here as the cards are looked up.'
-        : !n ? 'Nothing scanned yet. Press Scan.'
+        : !Object.keys(d.cards).length ? 'Nothing scanned yet. Press Scan.'
+        : !n ? `No card on file is priced in ${currencyOf(d.cur)[2]}. Press Scan again.`
         : `None of the ${n} cards on file has an order that clears the fees with these settings and filters. ` +
           'Loosen them under Settings, or scan again later: gaps open when a sale or a new game floods a card.' }));
       return;
