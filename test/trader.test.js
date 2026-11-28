@@ -10,7 +10,8 @@ const names = ['DAY', 'MIN_ASK', 'RECENT_DAYS', 'HOLD_DAYS', 'CARD_FEES', 'amoun
   'centsText', 'apiPoints', 'popcount', 'priceLevels', 'packLevels', 'unpackLevels', 'unitsOf', 'flow', 'heldPrice',
   'medianLevel', 'bookLevels', 'askToClear', 'planFlip', 'fmtDays', 'daysText', 'fmtSpan', 'moneyLike', 'parseMoney',
   'SACK_GEMS', 'SACK_HASH', 'unescapeHtml', 'creatorGames', 'jsonEnd', 'parseCreatorInit', 'boosterHash', 'bookTops', 'gemCents',
-  'packNet', 'packVerdict', 'MARKET_DAYS', 'packMarket', 'packCap', 'packTag', 'signedCents', 'recentSales', 'lastSale', 'sortPacks', 'rankPacks'];
+  'packNet', 'packVerdict', 'MARKET_DAYS', 'packMarket', 'packCap', 'packTag', 'signedCents', 'recentSales', 'lastSale', 'sortPacks', 'rankPacks',
+  'listingOf', 'ownListing'];
 const h = new Function(src.slice(start, end) + '\nreturn { ' + names.join(', ') + ' };')();
 const w = h.CARD_FEES;
 
@@ -402,5 +403,32 @@ assert.strictEqual(h.packTag(Object.assign({ r: { b: 47, a: 670 } }, listedOnly)
 assert.strictEqual(h.packTag(Object.assign({ r: { b: 47, a: 670, s7: 0, sy: 0 } }, listedOnly)), 'stale');
 assert.strictEqual(h.packTag({ market: 'live', r: { b: 124, a: 176, s7: 0, sy: 0 }, net: { now: 75, listed: 119 } }), 'pays');
 assert.strictEqual(h.packTag({ market: 'live', r: { b: 30, a: 45, s7: 0, sy: 0 }, net: { now: -74, listed: -62 } }), 'loses');
+
+// Market links in Steam's item panel. Its newer panel writes the hash with parentheses left bare,
+// and adds ?sellorderassetid= to an item that is already listed.
+assert.deepStrictEqual(h.listingOf('https://steamcommunity.com/market/listings/753/570-Riki%20(Foil%20Trading%20Card)'),
+  { appid: '753', hash: '570-Riki (Foil Trading Card)' });
+assert.deepStrictEqual(h.listingOf('https://steamcommunity.com/market/listings/753/1088710-Daigo%20Dojima%20%28Foil%29?sellorderassetid=123'),
+  { appid: '753', hash: '1088710-Daigo Dojima (Foil)' });
+assert.deepStrictEqual(h.listingOf('//steamcommunity.com/market/listings/730/AK-47%20%7C%20Redline%20(Field-Tested)'),
+  { appid: '730', hash: 'AK-47 | Redline (Field-Tested)' });
+assert.strictEqual(h.listingOf('https://steamcommunity.com/market/search?appid=753'), null);
+assert.strictEqual(h.listingOf('https://steamcommunity.com/market/listings/753/%E0%A4%A'), null);   // bad escape
+assert.strictEqual(h.listingOf(null), null);
+
+// The item's own link among a panel's. A pack's panel, as seen on 2026-11-28, links each card in
+// the pack before the pack itself.
+const link = hash => ({ appid: '753', hash });
+const pack = ['440-DEMOMAN (Trading Card)', '440-ENGINEER (Trading Card)', '440-Team Fortress 2 Booster Pack'].map(link);
+assert.strictEqual(h.ownListing(pack, 'Team Fortress 2 Booster Pack').hash, '440-Team Fortress 2 Booster Pack');
+assert.strictEqual(h.ownListing([link('1088710-Daigo Dojima (Foil)')], 'Daigo Dojima (Foil)').hash, '1088710-Daigo Dojima (Foil)');
+assert.strictEqual(h.ownListing([{ appid: '730', hash: 'AK-47 | Redline (Field-Tested)' }], 'AK-47 | Redline (Field-Tested)').hash,
+  'AK-47 | Redline (Field-Tested)');
+// No name to go on, or none that matches (a StatTrak name leaves out the wear): Steam's own link, the last one.
+assert.strictEqual(h.ownListing(pack, '').hash, '440-Team Fortress 2 Booster Pack');
+assert.strictEqual(h.ownListing([link('x-Other'), { appid: '730', hash: 'StatTrak™ AK-47 | Redline (Field-Tested)' }], 'StatTrak™ AK-47 | Redline').hash,
+  'StatTrak™ AK-47 | Redline (Field-Tested)');
+assert.strictEqual(h.ownListing([], 'Anything'), null);
+assert.strictEqual(h.ownListing(null, 'Anything'), null);
 
 console.log('trader helpers: all passed');

@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         Steam Card Trader
 // @namespace    joey.steam-tools
-// @version      1.1.1
+// @version      1.1.3
 // @description  Buy side and sell side for trading cards. On the market: a scanner that ranks cards worth a buy order after fees, and a helper on each card's page that sets the price in Steam's buy dialog. In the inventory: Sale History's panel, with the lowest price that still profits on what you paid, and a scan that prices every card you hold. On the Booster Pack Creator: which of your games makes a pack worth more than its gems.
 // @author       Joey
 // @homepageURL  https://github.com/Joyariyb/steam-sale-history
@@ -17,8 +17,23 @@
 // @grant        none
 // ==/UserScript==
 
-(function () {
+(function sct() {
   'use strict';
+
+  // Some userscript managers run a script apart from the page, where Steam's own variables (the
+  // inventory, what is picked, the wallet) cannot be seen. The inventory page allows inline
+  // scripts, so there this copy hands the page a copy of itself and stands down. If the page
+  // refuses it, this copy carries on with what the page shows.
+  const root = document.documentElement;
+  if (/\/inventory/.test(location.pathname) && !('g_rgAppContextData' in window) && !('g_sessionID' in window) &&
+      !root.dataset.sctHanded) {
+    root.dataset.sctHanded = '1';
+    const s = document.createElement('script');
+    s.textContent = `document.documentElement.dataset.sctRan = '1'; (${sct})();`;
+    (document.head || root).appendChild(s);
+    s.remove();
+    if (root.dataset.sctRan) return;
+  }
 
   // --- pure helpers ---
   const MONTHS = { Jan: 0, Feb: 1, Mar: 2, Apr: 3, May: 4, Jun: 5, Jul: 6, Aug: 7, Sep: 8, Oct: 9, Nov: 10, Dec: 11 };
@@ -200,6 +215,23 @@
     if (!m) return null;
     const n = parseInt(m[1].replace(/\D/g, ''), 10);
     return isFinite(n) && n > 0 ? n : null;
+  }
+
+  // The item a market link points at: {appid, hash} from ".../market/listings/753/<hash>", or null.
+  function listingOf(href) {
+    const m = /\/market\/listings\/(\d+)\/([^?#]+)/.exec(String(href || ''));
+    if (!m) return null;
+    try { return { appid: m[1], hash: decodeURIComponent(m[2]) }; } catch (e) { return null; }
+  }
+
+  // Which of an item panel's market links ({appid, hash}) is the item's own, given the name the
+  // panel shows. A booster pack's panel links every card in the pack before its own link, so take
+  // the one named like the panel: a Steam item's hash is usually "<appid>-<name>". Failing that,
+  // the last: Steam's own "View in Community Market" closes the panel.
+  function ownListing(links, name) {
+    if (!links || !links.length) return null;
+    const n = (name || '').trim();
+    return (n && links.find(l => l.hash === n || l.hash.endsWith('-' + n))) || links[links.length - 1];
   }
 
   // Steam's fee arithmetic. w = {pct, min, base, pub}; amounts in cents.
@@ -1157,10 +1189,26 @@
     return p;
   }
 
+  // The item's name as a panel shows it. Steam's older panel keeps it in an "_item_name" element;
+  // its newer one, drawn by React, has no ids and puts it in an h1.
   function panelName(panel) {
-    const el = panel.querySelector('[id$="_item_name"]');
+    const el = panel.querySelector('[id$="_item_name"]') || panel.querySelector('h1');
     return el ? (el.textContent || '').trim() : '';
   }
+
+  // The market links in a panel, in page order: {appid, hash, url}.
+  function panelLinks(panel) {
+    const out = [];
+    for (const a of panel.querySelectorAll('a[href*="/market/listings/"]:not(.sct-market)')) {
+      const l = listingOf(a.getAttribute('href'));
+      if (l) out.push(Object.assign(l, { url: a.href }));
+    }
+    return out;
+  }
+
+  // Steam keeps two item panels and swaps them at each pick, hiding the one it swaps out. Its
+  // newer panel also empties that one a moment later, so a hidden panel says nothing about the pick.
+  const shown = panel => panel.isConnected && panel.getClientRects().length > 0;
 
   function globalSelected() {
     const inv = window.g_ActiveInventory;
@@ -1168,27 +1216,24 @@
     return it && it.description ? it : null;
   }
 
-  // Which item a panel shows. Steam's own "View in Community Market" link is
-  // authoritative, but Steam clears it on every click and only rebuilds it once
-  // its price lookup answers (never, once that lookup is rate-limited), so fall
-  // back on the inventory's selected item when its name matches the panel.
+  // Which item a panel shows. The inventory's own record of the pick comes first, once the panel
+  // shows it: Steam fills a panel in a moment after the pick, and its price block, which holds the
+  // market link, can come last or not at all. Without that record (a script kept apart from the
+  // page cannot see it), the panel's own market link.
   function panelItem(panel) {
-    const a = panel.querySelector('a[href*="/market/listings/"]:not(.sct-market)');
-    if (a) {
-      const href = a.getAttribute('href') || '';
-      const m = /\/market\/listings\/(\d+)\/([^?#]+)/.exec(href);
-      if (m) {
-        try { return { appid: m[1], hash: decodeURIComponent(m[2]), url: href, name: panelName(panel) }; } catch (e) { /* fall through */ }
+    const name = panelName(panel), links = panelLinks(panel);
+    const it = globalSelected(), d = it && it.description;
+    if (d && d.marketable && d.market_hash_name) {
+      const hash = d.market_hash_name, link = links.find(l => l.hash === hash);
+      const named = !!name && (name === (d.name || '').trim() || name === (d.market_name || '').trim());
+      if (link || named || (!name && !links.length)) {
+        const appid = String(it.appid || d.appid);
+        return { appid, hash, name: name || d.name || '',
+                 url: link ? link.url : `${location.origin}/market/listings/${appid}/${encodeURIComponent(hash)}` };
       }
     }
-    const it = globalSelected();
-    const d = it && it.description;
-    if (!d || !d.marketable || !d.market_hash_name) return null;
-    const name = panelName(panel);
-    if (name && name !== (d.name || '').trim() && name !== (d.market_name || '').trim()) return null;
-    const appid = String(it.appid || d.appid);
-    return { appid, hash: d.market_hash_name, name: name || d.name || '',
-             url: `${location.origin}/market/listings/${appid}/${encodeURIComponent(d.market_hash_name)}` };
+    const own = ownListing(links, name);
+    return own ? { appid: own.appid, hash: own.hash, url: own.url, name } : null;
   }
 
   // Is this the item the inventory currently has selected? A panel keeps
@@ -1231,18 +1276,32 @@
   const assetKey = a => `${a.appid}_${a.contextid}_${a.assetid || a.id}`;
   const m$ = n => money(S.data.prefix, S.data.suffix, n);
 
+  // Every loaded asset of the inventory on show. "All Steam Items" holds none of its own: they sit
+  // in one inventory per context (Community, Item Rewards and so on).
+  function loadedAssets() {
+    const inv = window.g_ActiveInventory;
+    const out = [], seen = new Set();
+    const add = from => {
+      const assets = from && from.m_rgAssets;
+      if (!assets) return;
+      for (const id in assets) {
+        const a = assets[id];
+        if (a && !seen.has(a)) { seen.add(a); out.push(a); }
+      }
+    };
+    add(inv);
+    const kids = inv && inv.m_rgChildInventories;
+    if (kids) for (const c in kids) add(kids[c]);
+    return out;
+  }
+
   // Unlisted copies of an item among the inventory's loaded assets, the selected one first.
   function copiesOf(item) {
-    const inv = window.g_ActiveInventory;
-    const assets = inv && inv.m_rgAssets;
     const sel = globalSelected();
-    const out = [];
-    if (assets) {
-      for (const id in assets) {
-        const a = assets[id], d = a && a.description;
-        if (d && d.marketable && d.market_hash_name === item.hash && !listed.has(assetKey(a))) out.push(a);
-      }
-    }
+    const out = loadedAssets().filter(a => {
+      const d = a.description;
+      return d && d.marketable && d.market_hash_name === item.hash && !listed.has(assetKey(a));
+    });
     if (sel && sel.description.market_hash_name === item.hash && !listed.has(assetKey(sel))) {
       const i = out.indexOf(sel);
       if (i > 0) out.splice(i, 1);
@@ -1253,12 +1312,9 @@
 
   // Write the price badge (or the listed mark) onto every tile of one item.
   function paintBadges(hash) {
-    const inv = window.g_ActiveInventory;
-    const assets = inv && inv.m_rgAssets;
-    if (!assets) return;
     const text = badges.get(hash) || '';
-    for (const id in assets) {
-      const a = assets[id], d = a && a.description, el = a && a.element;
+    for (const a of loadedAssets()) {
+      const d = a.description, el = a.element;
       if (!el || !d || d.market_hash_name !== hash) continue;
       const host = el.parentElement && el.parentElement.classList.contains('itemHolder') ? el.parentElement : el;
       let b = null;
@@ -1494,21 +1550,29 @@
     for (const el of box.querySelectorAll('.sct-name, .sct-s-name')) el.textContent = name || '';
   }
 
+  // Nothing picked, or nothing marketable. The box stays, so "Price all" can still be reached.
+  function nothingPicked() {
+    S.key = null; S.item = null; S.panel = null; S.data = null; S.points = []; S.p30 = []; S.view = [];
+    setName('');
+    box.style.display = '';
+    placeBox();
+    showMessage('Pick a card to see its sale history.');
+  }
+
   async function update(panel) {
     if (conflict) return;
     ensureBox();
+    // Only the panel on show speaks for the pick. Until anything is picked, the box still shows.
+    if (!shown(panel)) {
+      if (!S.key) nothingPicked();
+      return;
+    }
     const item = panelItem(panel);
     if (!item) {
-      // The panel shows nothing marketable. Clear only if it is the live selection. The
-      // box stays, so "Price all" can still be reached.
+      // The panel shows nothing marketable. If the inventory's record says the pick is
+      // marketable after all, this panel still shows something else: its next change catches up.
       const it = globalSelected();
-      if (!it || !it.description.marketable || !panelName(panel) || panelName(panel) === (it.description.name || '').trim()) {
-        S.key = null; S.item = null; S.panel = null; S.data = null; S.points = []; S.p30 = []; S.view = [];
-        setName('');
-        box.style.display = '';
-        placeBox();
-        showMessage('Pick a card to see its sale history.');
-      }
+      if (!it || !it.description.marketable) nothingPicked();
       return;
     }
     if (!isCurrent(item)) return;
@@ -2289,7 +2353,9 @@
     const m = /^(\d+)_(\d+)_(\d+)$/.exec(tile.id || '');
     const inv = window.g_ActiveInventory;
     if (!m || !inv) return null;
-    const assets = inv.m_rgAssets;
+    // A tile's id is "<appid>_<context>_<asset>"; under "All Steam Items" its context's inventory holds it.
+    const from = (inv.m_rgChildInventories && inv.m_rgChildInventories[m[2]]) || inv;
+    const assets = from.m_rgAssets;
     return assets && assets[m[3]] ? assets[m[3]] : null;
   }
 
@@ -2376,8 +2442,9 @@
     new MutationObserver(() => {
       clearTimeout(timer);
       timer = setTimeout(() => update(panel), 150);
-    // Attributes too: Steam fills some blocks while they are hidden and only then shows them.
-    }).observe(panel, { childList: true, subtree: true, attributes: true, attributeFilter: ['style', 'class'] });
+    // Attributes too: Steam fills some blocks while they are hidden and only then shows them. Text
+    // too: Steam's newer panel writes "Starting at" and the gem value into text already on show.
+    }).observe(panel, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['style', 'class'] });
   }
 
   // ---- every card in the inventory, priced ----
@@ -2446,9 +2513,8 @@
       if (typeof active.LoadCompleteInventory === 'function') await Promise.race([active.LoadCompleteInventory(), sleep(25000)]);
     } catch (e) { /* price what has loaded */ }
     const byHash = new Map();
-    const assets = active.m_rgAssets || {};
-    for (const id in assets) {
-      const a = assets[id], d = a && a.description;
+    for (const a of loadedAssets()) {
+      const d = a.description;
       if (!d || !d.marketable || !d.market_hash_name) continue;
       let row = byHash.get(d.market_hash_name);
       if (!row) {
