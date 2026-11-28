@@ -10,7 +10,8 @@ const names = ['DAY', 'MIN_ASK', 'RECENT_DAYS', 'HOLD_DAYS', 'CARD_FEES', 'amoun
   'centsText', 'apiPoints', 'popcount', 'priceLevels', 'packLevels', 'unpackLevels', 'unitsOf', 'flow', 'heldPrice',
   'medianLevel', 'bookLevels', 'askToClear', 'planFlip', 'fmtDays', 'daysText', 'fmtSpan', 'moneyLike', 'parseMoney',
   'SACK_GEMS', 'SACK_HASH', 'unescapeHtml', 'creatorGames', 'jsonEnd', 'parseCreatorInit', 'boosterHash', 'bookTops', 'gemCents',
-  'packNet', 'packVerdict', 'MARKET_DAYS', 'packMarket', 'packCap', 'packTag', 'signedCents', 'recentSales', 'lastSale', 'sortPacks', 'rankPacks',
+  'packNet', 'packVerdict', 'MARKET_DAYS', 'packMarket', 'packHidden', 'packCap', 'packTag', 'signedCents', 'recentSales', 'lastSale',
+  'sortPacks', 'rankPacks', 'listingOf', 'ownListing',
   'GOO_TYPES', 'FOIL_TIMES', 'gooClasses', 'perThousand', 'foilCouldPay', 'underSack', 'rankGems'];
 const h = new Function(src.slice(start, end) + '\nreturn { ' + names.join(', ') + ' };')();
 const w = h.CARD_FEES;
@@ -289,21 +290,29 @@ assert.strictEqual(h.packVerdict({ now: -5, listed: null }), 'loses');
 assert.strictEqual(h.packVerdict({ now: null, listed: null }), null);
 assert.strictEqual(h.packVerdict(null), null);
 
-// Whether a pack sells on the market. A buy order is enough; without one, it takes a sale in the
-// last year, and until those sales are looked up nothing is said either way. A week without a
-// sale is no sign of anything.
+// Whether a pack trades on the market. A sale in the last year is enough, and so are listings with
+// buy orders against them. A buy order alone is not: on a pack nobody can sell, orders sit
+// unfilled. Until the year's sales are looked up, a pack with none listed or nobody buying is
+// neither. A week without a sale is no sign of anything.
 assert.strictEqual(h.MARKET_DAYS, 365);
 assert.strictEqual(h.packMarket(null), null);
 assert.strictEqual(h.packMarket({ err: 'Steam answered 500.' }), null);
 assert.strictEqual(h.packMarket({ none: true }), 'gone');
 assert.strictEqual(h.packMarket({ b: 124, a: 176 }), 'live');
-assert.strictEqual(h.packMarket({ b: 110, a: 0, s7: 0, sy: 0 }), 'live');   // none listed or sold, but the buy order takes one at once
+assert.strictEqual(h.packMarket({ b: 124, a: 176, s7: 0, sy: 0 }), 'live');   // listed and wanted, though none sold
+assert.strictEqual(h.packMarket({ b: 110, a: 0 }), 'unsure');                  // a buy order alone is not enough
+assert.strictEqual(h.packMarket({ b: 110, a: 0, s7: 0 }), 'unsure');           // a record from before the year was kept
+assert.strictEqual(h.packMarket({ b: 110, a: 0, s7: 0, sy: 3 }), 'live');      // none listed: they sell straight to the buy orders
+assert.strictEqual(h.packMarket({ b: 110, a: 0, s7: 0, sy: 0 }), 'none');
 assert.strictEqual(h.packMarket({ b: 0, a: 250 }), 'unsure');
-assert.strictEqual(h.packMarket({ b: 0, a: 250, s7: 0 }), 'unsure');         // a record from before the year was kept
 assert.strictEqual(h.packMarket({ b: 0, a: 250, s7: 0, sy: 2 }), 'live');
 assert.strictEqual(h.packMarket({ b: 0, a: 250, s7: 0, sy: 0 }), 'unsold');
-assert.strictEqual(h.packMarket({ b: 0, a: 0, s7: 0, sy: 0 }), 'empty');
+assert.strictEqual(h.packMarket({ b: 0, a: 0, s7: 0, sy: 0 }), 'none');
 assert.strictEqual(h.packMarket({ b: 0, a: 0, s7: 0, sy: 5 }), 'live');
+// Hidden unless asked for: none listed and none sold in the last year, or no pack on the market at all.
+assert.deepStrictEqual(['live', 'unsold', 'unsure', 'none', 'gone', null].map(market => h.packHidden({ market })),
+  [false, false, false, true, true, false]);
+assert.strictEqual(h.packHidden(null), false);
 
 // What packs have been selling for: last week's median, else the year's, and only in the order
 // book's currency.
@@ -365,37 +374,46 @@ assert.deepStrictEqual(order(h.sortPacks(ranked, 'gems', -1)), ['Penny', 'Gone',
 // Without a price for gems nothing nets, so the games come by name.
 assert.deepStrictEqual(order(h.rankPacks(games, recs, null, w)), order(h.sortPacks(ranked, 'name', 1)));
 
-// A pack that does not sell on the market is not set against its gems: it gets no figures, and
-// sits at the bottom by name with a tag saying why. A listing counts only at what packs sold for,
-// and not at all when none sold in the last year. Mermaid is a real pack seen on 2026-11-28:
-// buy orders at 47, one listing at 670, two sold in May at 646 and 658. Supaplex is the kind of
-// pack the first scan found: a buy order at 20, a listing at 182 dollars, and sales far lower.
+// A pack is set against its gems once it trades: some sold in the last year, or some are listed
+// and some wanted now. One with none listed and none sold in the last year is hidden, whatever
+// its buy orders: Phantom's order at 300 would top the table, but nobody has sold into it. It is
+// still priced, for when the hidden rows are asked for. One that is listed with nobody buying and
+// none sold, or that waits for its sales to be looked up, gets no figures and a tag saying why. A
+// listing counts only at what packs sold for, and not at all when none sold in the last year.
+// Mermaid is a real pack seen on 2026-11-28: buy orders at 47, one listing at 670, two sold in May
+// at 646 and 658. Supaplex is the kind of pack the first scan found: a buy order at 20, a listing
+// at 182 dollars, and sales far lower.
 const shelf = [
   { appid: 1, name: 'Wanted', gems: 400 }, { appid: 2, name: 'Unsold', gems: 400 }, { appid: 3, name: 'Empty', gems: 400 },
   { appid: 4, name: 'Pending', gems: 400 }, { appid: 5, name: 'Seller', gems: 400 }, { appid: 6, name: 'Gone', gems: 400 },
   { appid: 7, name: 'Mermaid', gems: 600 }, { appid: 8, name: 'Ancient', gems: 600 }, { appid: 9, name: 'Supaplex', gems: 600 },
+  { appid: 10, name: 'Phantom', gems: 400 }, { appid: 11, name: 'Waiting', gems: 400 },
 ];
 const sold = (s7, sy, m7, my) => ({ s7, sy, m7: m7 || null, my: my || null, hc: 21, cur: 21 });
 const onShelf = h.rankPacks(shelf, {
-  1: Object.assign({ b: 110, a: 0 }, sold(0, 0)), 2: Object.assign({ b: 0, a: 9900 }, sold(0, 0)), 3: Object.assign({ b: 0, a: 0 }, sold(0, 0)),
-  4: { b: 0, a: 300, cur: 21 }, 5: Object.assign({ b: 0, a: 180 }, sold(4, 30, 175, 170)), 6: { none: true },
-  7: Object.assign({ b: 47, a: 670 }, sold(0, 2, null, 646)), 8: Object.assign({ b: 47, a: 670 }, sold(0, 0)),
-  9: Object.assign({ b: 20, a: 18200 }, sold(0, 1, null, 30)),
+  1: Object.assign({ b: 110, a: 0 }, sold(0, 3, null, 115)), 2: Object.assign({ b: 0, a: 9900 }, sold(0, 0)),
+  3: Object.assign({ b: 0, a: 0 }, sold(0, 0)), 4: { b: 0, a: 300, cur: 21 }, 5: Object.assign({ b: 0, a: 180 }, sold(4, 30, 175, 170)),
+  6: { none: true }, 7: Object.assign({ b: 47, a: 670 }, sold(0, 2, null, 646)), 8: Object.assign({ b: 47, a: 670 }, sold(0, 0)),
+  9: Object.assign({ b: 20, a: 18200 }, sold(0, 1, null, 30)), 10: Object.assign({ b: 300, a: 0 }, sold(0, 0)), 11: { b: 110, a: 0, cur: 21 },
 }, perGem, w);
 assert.deepStrictEqual(onShelf.map(x => [x.g.name, x.market, h.packTag(x)]), [
-  ['Wanted', 'live', 'pays'], ['Ancient', 'live', 'stale'], ['Mermaid', 'live', 'listed'], ['Supaplex', 'live', 'loses'],
-  ['Seller', 'live', 'listed'], ['Empty', 'empty', 'empty'], ['Gone', 'gone', 'gone'], ['Pending', 'unsure', null], ['Unsold', 'unsold', 'unsold'],
+  ['Phantom', 'none', 'none'], ['Wanted', 'live', 'pays'], ['Ancient', 'live', 'stale'], ['Mermaid', 'live', 'listed'],
+  ['Supaplex', 'live', 'loses'], ['Seller', 'live', 'listed'], ['Empty', 'none', 'none'], ['Gone', 'gone', 'gone'],
+  ['Pending', 'unsure', null], ['Unsold', 'unsold', 'unsold'], ['Waiting', 'unsure', null],
 ]);
-// A buy order of 110 keeps 97 after fees; the gems cost 33.6, or 50.4 for 600. 47 keeps 41.
-// Ancient lists at 669 and would keep 582, but none sold. Mermaid lists at 646, what packs sold
-// for, and keeps 562. Supaplex lists at 30, not 181.99, and keeps 27. Seller lists at its week's
-// median of 175 and keeps 153.
-const nets = onShelf.slice(0, 5).map(x => [x.net.now, x.net.listAt, x.net.listed]);
-assert.deepStrictEqual(nets, [[63, null, null], [-9, 669, 532], [-9, 646, 512], [-32, 30, -23], [null, 175, 119]]);
-assert.deepStrictEqual(onShelf.slice(5).map(x => x.net), [null, null, null, null]);
+// What the table shows until the hidden rows are asked for.
+assert.deepStrictEqual(order(onShelf.filter(x => !h.packHidden(x))), ['Wanted', 'Ancient', 'Mermaid', 'Supaplex', 'Seller', 'Pending', 'Unsold', 'Waiting']);
+// A buy order of 300 keeps 261 after fees; 110 keeps 97; the gems cost 33.6, or 50.4 for 600. 47
+// keeps 41. Ancient lists at 669 and would keep 582, but none sold. Mermaid lists at 646, what
+// packs sold for, and keeps 562. Supaplex lists at 30, not 181.99, and keeps 27. Seller lists at
+// its week's median of 175 and keeps 153.
+const nets = onShelf.slice(0, 6).map(x => [x.net.now, x.net.listAt, x.net.listed]);
+assert.deepStrictEqual(nets, [[227, null, null], [63, null, null], [-9, 669, 532], [-9, 646, 512], [-32, 30, -23], [null, 175, 119]]);
+assert.deepStrictEqual(onShelf[6].net, { cost: 400 * perGem, keepNow: null, now: null, listAt: null, keepListed: null, listed: null });
+assert.deepStrictEqual(onShelf.slice(7).map(x => x.net), [null, null, null, null]);
 // Sorting by sales goes by the week, then by the year.
 assert.deepStrictEqual(order(h.sortPacks(onShelf, 'sold', -1)),
-  ['Seller', 'Mermaid', 'Supaplex', 'Wanted', 'Ancient', 'Empty', 'Unsold', 'Gone', 'Pending']);
+  ['Seller', 'Wanted', 'Mermaid', 'Supaplex', 'Phantom', 'Ancient', 'Empty', 'Unsold', 'Gone', 'Pending', 'Waiting']);
 // Only listing needs sales to back it: a buy order that pays does not.
 const listedOnly = { market: 'live', net: { now: -9, listed: 532 } };
 assert.strictEqual(h.packTag(Object.assign({ r: { b: 47, a: 670, s7: 0, sy: 2 } }, listedOnly)), 'listed');
@@ -403,6 +421,33 @@ assert.strictEqual(h.packTag(Object.assign({ r: { b: 47, a: 670 } }, listedOnly)
 assert.strictEqual(h.packTag(Object.assign({ r: { b: 47, a: 670, s7: 0, sy: 0 } }, listedOnly)), 'stale');
 assert.strictEqual(h.packTag({ market: 'live', r: { b: 124, a: 176, s7: 0, sy: 0 }, net: { now: 75, listed: 119 } }), 'pays');
 assert.strictEqual(h.packTag({ market: 'live', r: { b: 30, a: 45, s7: 0, sy: 0 }, net: { now: -74, listed: -62 } }), 'loses');
+
+// Market links in Steam's item panel. Its newer panel writes the hash with parentheses left bare,
+// and adds ?sellorderassetid= to an item that is already listed.
+assert.deepStrictEqual(h.listingOf('https://steamcommunity.com/market/listings/753/570-Riki%20(Foil%20Trading%20Card)'),
+  { appid: '753', hash: '570-Riki (Foil Trading Card)' });
+assert.deepStrictEqual(h.listingOf('https://steamcommunity.com/market/listings/753/1088710-Daigo%20Dojima%20%28Foil%29?sellorderassetid=123'),
+  { appid: '753', hash: '1088710-Daigo Dojima (Foil)' });
+assert.deepStrictEqual(h.listingOf('//steamcommunity.com/market/listings/730/AK-47%20%7C%20Redline%20(Field-Tested)'),
+  { appid: '730', hash: 'AK-47 | Redline (Field-Tested)' });
+assert.strictEqual(h.listingOf('https://steamcommunity.com/market/search?appid=753'), null);
+assert.strictEqual(h.listingOf('https://steamcommunity.com/market/listings/753/%E0%A4%A'), null);   // bad escape
+assert.strictEqual(h.listingOf(null), null);
+
+// The item's own link among a panel's. A pack's panel, as seen on 2026-11-28, links each card in
+// the pack before the pack itself.
+const link = hash => ({ appid: '753', hash });
+const pack = ['440-DEMOMAN (Trading Card)', '440-ENGINEER (Trading Card)', '440-Team Fortress 2 Booster Pack'].map(link);
+assert.strictEqual(h.ownListing(pack, 'Team Fortress 2 Booster Pack').hash, '440-Team Fortress 2 Booster Pack');
+assert.strictEqual(h.ownListing([link('1088710-Daigo Dojima (Foil)')], 'Daigo Dojima (Foil)').hash, '1088710-Daigo Dojima (Foil)');
+assert.strictEqual(h.ownListing([{ appid: '730', hash: 'AK-47 | Redline (Field-Tested)' }], 'AK-47 | Redline (Field-Tested)').hash,
+  'AK-47 | Redline (Field-Tested)');
+// No name to go on, or none that matches (a StatTrak name leaves out the wear): Steam's own link, the last one.
+assert.strictEqual(h.ownListing(pack, '').hash, '440-Team Fortress 2 Booster Pack');
+assert.strictEqual(h.ownListing([link('x-Other'), { appid: '730', hash: 'StatTrak™ AK-47 | Redline (Field-Tested)' }], 'StatTrak™ AK-47 | Redline').hash,
+  'StatTrak™ AK-47 | Redline (Field-Tested)');
+assert.strictEqual(h.ownListing([], 'Anything'), null);
+assert.strictEqual(h.ownListing(null, 'Anything'), null);
 
 // ---- cheap gems ----
 // Gem values Steam gave on 2026-11-28, item type -> value: a game's cards share the smaller value,

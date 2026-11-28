@@ -155,14 +155,19 @@ while it runs.
   year's if none sold this week.
 - **Sold, 7 days**: how many packs sold in the last week, and their median price. When none sold
   this week, how many sold in the last year. Point at it for the year's median and the date and
-  price of the last sale. It is looked up for the top ten rows, and for every pack with no buy
-  orders or that would pay listed. One lookup holds a pack's whole history.
-- Only a pack that sells on the market is ranked: someone has a buy order for it, or some sold
-  in the last year. A pack the market has none of, or that nobody is selling or buying, is tagged
-  **Not on the market** and sits at the bottom of the table. One that is listed but would only
-  pay on a listing, with none sold in the last year, is tagged **Not selling**. A pack that sold
-  only a few times in the year still counts, so check **Sold** for how long a listing may wait.
-- Each pack that sells says whether it **Pays**, pays **Only listed**, **Breaks even** or **Loses
+  price of the last sale. It is looked up for the top ten rows, and for every pack with none
+  listed, no buy orders, or a listing that would pay. One lookup holds a pack's whole history.
+- Only a pack that trades on the market is ranked: some sold in the last year, or some are listed
+  and some wanted right now. A buy order alone does not count. On a pack nobody can sell, buy
+  orders sit unfilled, and a high one would put that pack at the top of the table.
+- A pack with none listed and none sold in the last year is hidden, and so is one the market has
+  none of. The summary says how many. **Show them** puts them back in the table, greyed and tagged
+  **Can't sell?** or **Not on the market**, in case one is an outlier worth trying. **Hide them**
+  takes them out again, and they start hidden each time the page loads.
+- A pack that is listed with nobody buying and none sold in the last year, or that would only pay
+  on a listing with none sold in the year, is tagged **Not selling**. A pack that sold only a few
+  times in the year still counts, so check **Sold** for how long a listing may wait.
+- Each pack that trades says whether it **Pays**, pays **Only listed**, **Breaks even** or **Loses
   money**. A game you made a pack of in the last day is greyed, with the time Steam gives for the
   next one, and the panel notices as soon as you make one. Click a game for its pack's market
   page. Click a heading to sort.
@@ -170,9 +175,9 @@ while it runs.
   so choose tradable gems when you make one.
 
 It is research only: it never makes, lists or buys a pack. Make the pack with Steam's own button,
-then sell it from the inventory. A pack with buy orders but none listed still sells at once to
-the best buy order. Prices are kept for an hour, so ranking again within the hour only looks up
-the price of gems. A pack's market name is usually `<appid>-<game> Booster Pack`.
+then sell it from the inventory. A pack with buy orders but none listed is ranked once some sold
+in the last year: it sells at once to a buy order, and its row says when the last one sold.
+Prices are kept for an hour, so ranking again within the hour only looks up the price of gems. A pack's market name is usually `<appid>-<game> Booster Pack`.
 When a game has been renamed since its cards came out, the panel finds its pack by searching the
 market instead.
 
@@ -238,6 +243,10 @@ The scanner and the card panel were tested on the live market signed out, and th
 changes against a mock page. Three things need a signed-in look: Steam's buy box taking the price,
 reading your buy orders, and loading a large inventory in full for **Price all**. If the price
 does not go in, the panel says so and shows the number to type.
+
+Steam's newer item panel in the inventory (drawn by React, seen from 28 November 2026) was tested
+on a public inventory, signed out. Your own inventory's panel adds the gem value and the Sell
+button, which still need a signed-in look.
 
 The Booster Pack Creator panel was tested against a mock of the creator page, built the way
 Steam's own page script sets it up, with some prices captured from the live market. Where it sits
