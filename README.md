@@ -141,9 +141,14 @@ Steam here, which is how the inventory later knows what a card cost.
 
 Open https://steamcommunity.com/tradingcards/boostercreator/ and a panel under Steam's own
 creator ranks every game you can make a pack of by what one pack is worth once its gems are paid
-for. Press **Rank my packs**. It looks up what gems sell for, then each game's pack, one lookup
-each, spaced like the scanner's: a hundred games take about six minutes. Keep the tab in view
-while it runs.
+for. Press **Rank my packs**. It looks up what gems sell for, then every pack's cheapest listing at
+once on the market's search, 50 games a search. It reads the order book only of packs whose cheapest
+listing could cover their gems, and of packs with none listed, which the search leaves out. The rest
+lose money however they are sold, since a buy order is always under the cheapest listing. They are
+priced from the search alone, marked ≈, with no buy order shown. Lookups are spaced like the
+scanner's, so a ranking takes longer the more packs could pay. A hundred games take two to six
+minutes. Keep the tab in view while it runs: a browser slows a hidden tab to about one lookup a
+minute. A tab alone in its own window, left open, keeps its pace.
 
 - **Gems**: what a pack costs, and what those gems would fetch sold as a Sack of Gems (1000 gems)
   to its best buy order, after fees. Making a pack only pays if the pack is worth more than that.
@@ -193,9 +198,10 @@ pay for the game. Press **Find games to buy**. It works in four steps:
 3. It checks the packs that look best: those with 5 or more listings whose cheapest listing sits
    furthest above 400 gems, the fewest a pack can cost. A pack with only one or two listings is left
    out, since a lone listing is often far above anything that sells. That is 60 packs by default, or
-   120 or 200 from the menu beside the tabs. For each one it reads the order book. When even 400
-   gems would pay, it also reads the game's set of cards, which gives the pack's real cost in gems
-   and what its card drops fetch.
+   120 or 200 from the menu beside the tabs. It reads their sets of cards first, ten games a search.
+   A set gives the pack's real cost in gems and what its card drops fetch. Then it reads the order
+   book of each pack whose cheapest listing could cover those gems. The rest lose money however they
+   are sold.
 4. It reads past sales for the best, and then each game's price on Steam's store for your wallet's
    country.
 
@@ -212,8 +218,8 @@ back that. **Show them** puts the rest back. Pays back is a guess: a pack's pric
 people make it, so check **Sold** before buying a game for its packs. The Booster Pack Creator only
 offers games you own, one pack a game a day.
 
-Checking 60 packs takes about 7 minutes. The list of packs is kept for an hour, so a second look
-within the hour only checks the packs.
+Checking 60 packs takes up to about 6 minutes, less when many of them can't cover their gems. The
+list of packs is kept for an hour, so a second look within the hour only checks the packs.
 
 The market may answer in another currency than your wallet's, as it does through a VPN. Then each
 store price is turned into the market's currency at Steam's own rate, from what a Sack of Gems costs
