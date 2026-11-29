@@ -13,7 +13,7 @@ const names = ['DAY', 'MIN_ASK', 'RECENT_DAYS', 'HOLD_DAYS', 'CARD_FEES', 'amoun
   'packNet', 'packVerdict', 'MARKET_DAYS', 'packMarket', 'packHidden', 'packCap', 'packTag', 'signedCents', 'recentSales', 'lastSale',
   'sortPacks', 'rankPacks', 'listingOf', 'ownListing', 'cardRecord', 'cardCurrencies',
   'SET_GEMS', 'MIN_PACK_GEMS', 'packGems', 'setSize', 'cardDrops', 'shopCandidates', 'CURRENCIES', 'STORE_COUNTRY', 'storeOffer',
-  'dropsValue', 'paybackDays', 'rankShop', 'shopHidden',
+  'dropsValue', 'paybackDays', 'rankShop', 'shopHidden', 'packRows', 'SCREEN_SLACK', 'packCouldPay', 'screenedPack', 'SET_BATCH', 'setsFrom',
   'GOO_TYPES', 'FOIL_TIMES', 'gooClasses', 'perThousand', 'foilCouldPay', 'underSack', 'rankGems'];
 const h = new Function(src.slice(start, end) + '\nreturn { ' + names.join(', ') + ' };')();
 const w = h.CARD_FEES;
@@ -512,6 +512,47 @@ assert.deepStrictEqual(h.shopCandidates(searchPacks, new Set([730]), 65, w), [
 assert.deepStrictEqual(h.shopCandidates(searchPacks, null, 65, w).map(c => [c.a, c.m]), [[600, 152], [1042550, 79], [500002, 30], [730, 21]]);
 assert.deepStrictEqual(h.shopCandidates(searchPacks, null, 0, w), []);
 assert.deepStrictEqual(h.shopCandidates(null, null, 65, w), []);
+// Every pack Search gave, one a game, whatever its listings or price.
+assert.deepStrictEqual(h.packRows(searchPacks).map(p => [p.a, p.n, p.u, p.l]), [
+  [440, 'Team Fortress 2', 15, 5000], [1042550, 'Digimon Story Cyber Sleuth: Complete Edition', 117, 699], [730, 'Counter-Strike 2', 50, 900],
+  [500002, 'Tom & Jerry', 60, 5], [600, 'Some Game', 200, 6], [4115180, 'Help! I\'m Turning Into A Mermaid!', 445, 1], [800, 'Few Sellers', 140, 4],
+]);
+assert.deepStrictEqual(h.packRows(null), []);
+
+// Whether a pack could be worth its gems, judged by its cheapest listing alone. 400 gems at a Sack's
+// 58 cents after fees are 23.2; a tenth of slack lets through anything keeping 20.88 or more. A
+// listing at 24 cents keeps 21 and passes; at 23 it keeps 20 and fails. Counter-Strike 2's pack at
+// 50 cents keeps 44, far under the 69.6 of its 1200 gems. With nothing to judge by, the order book
+// decides.
+assert.strictEqual(h.SCREEN_SLACK, 0.9);
+assert.strictEqual(h.packCouldPay(117, 400, 65, w), true);
+assert.strictEqual(h.packCouldPay(24, 400, 65, w), true);
+assert.strictEqual(h.packCouldPay(23, 400, 65, w), false);
+assert.strictEqual(h.packCouldPay(50, 1200, 65, w), false);
+assert.deepStrictEqual([h.packCouldPay(0, 400, 65, w), h.packCouldPay(117, 0, 65, w), h.packCouldPay(117, 400, 0, w)], [true, true, true]);
+
+// A pack that fails is priced from Search alone: its 50 cents at a Sack's 98 to 65 come to 75 in A$.
+// It is listed, so it trades, and it loses money: no buy order is read, and listed at 74 it keeps 65
+// against 100.8 of gems.
+const screened = h.screenedPack({ a: 730, h: '730-Counter-Strike 2 Booster Pack', u: 50, l: 9000 }, 65, { ask: 98, bid: 97, cur: 21 }, 1000);
+assert.deepStrictEqual(screened, { t: 1000, h: '730-Counter-Strike 2 Booster Pack', est: true, a: 75, b: 0, cb: 0, cs: 9000, cur: 21 });
+assert.strictEqual(h.packMarket(screened), 'live');
+const screenedRow = h.rankPacks([{ appid: 730, name: 'Counter-Strike 2', gems: 1200 }], { 730: screened }, perGem, w)[0];
+assert.deepStrictEqual([screenedRow.net.now, screenedRow.net.listAt, screenedRow.net.listed, h.packTag(screenedRow)], [null, 74, -36, 'loses']);
+assert.strictEqual(h.packHidden(screenedRow), false);
+
+// One search's cards for several games, by game: the count gives the set (a short count is taken as
+// 5), the prices each card's cheapest listing. Games not asked for, and cards with no price, drop out.
+assert.strictEqual(h.SET_BATCH, 10);
+const digimonCards = Array.from({ length: 15 }, (_, i) => ({ strHash: `1042550-Card ${i + 1}`, strMinSellSubtotal: '$0.07' }));
+assert.deepStrictEqual(h.setsFrom([
+  ...digimonCards, { strHash: '2965680-Ashe', strMinSellSubtotal: '$0.10' }, { strHash: '2965680-Bram', strMinSellSubtotal: '' },
+  { strHash: '999-Other', strMinSellSubtotal: '$0.50' }, { strHash: 'junk', strMinSellSubtotal: '$0.50' },
+], [1042550, 2965680, 4115180]), {
+  1042550: { n: 15, cu: Array(15).fill(7) },
+  2965680: { n: 5, cu: [10] },
+});
+assert.deepStrictEqual(h.setsFrom(null, [1]), {});
 
 // Every currency Steam prices in has a store country to look prices up for.
 assert.deepStrictEqual(Object.keys(h.CURRENCIES).filter(c => !h.STORE_COUNTRY[c]), []);
