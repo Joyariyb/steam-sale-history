@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         Steam Card Trader
 // @namespace    joey.steam-tools
-// @version      1.2.2
-// @description  Buy side and sell side for trading cards. On the market: a scanner that ranks cards worth a buy order after fees, a scan for foils whose gems cost less than a Sack of Gems, and a helper on each card's page that sets the price in Steam's buy dialog. In the inventory: Sale History's panel, with the lowest price that still profits on what you paid, and a scan that prices every card you hold. On the Booster Pack Creator: which of your games makes a pack worth more than its gems.
+// @version      1.3.0
+// @description  Buy side and sell side for trading cards. On the market: a scanner that ranks cards worth a buy order after fees, a scan for foils whose gems cost less than a Sack of Gems, and a helper on each card's page that sets the price in Steam's buy dialog. In the inventory: Sale History's panel, with the lowest price that still profits on what you paid, and a scan that prices every card you hold. On the Booster Pack Creator: which of your games makes a pack worth more than its gems, and which games you don't own would pay for themselves in packs.
 // @author       Joey
 // @homepageURL  https://github.com/Joyariyb/steam-sale-history
 // @supportURL   https://github.com/Joyariyb/steam-sale-history/issues
@@ -730,6 +730,8 @@
     now: x => (x.net ? x.net.now : null), listed: x => (x.net ? x.net.listed : null),
     // Last week's sales, then the year's to part packs that sold none this week.
     sold: x => (x.r && x.r.s7 != null ? x.r.s7 + (x.r.sy || 0) / 1e7 : null),
+    // Games not owned (rankShop): the store's price, and the days a pack a day takes to pay it back.
+    store: x => (x.price != null ? x.price : null), back: x => (x.back != null ? x.back : null),
   };
 
   function sortPacks(rows, key, dir) {
@@ -762,6 +764,134 @@
       return { g, r, market, net };
     });
     return sortPacks(rows, 'now', -1);
+  }
+
+  // ---- games to buy for their packs ----
+  // A pack costs 6000 gems shared over the cards in its game's set, which has 5 to 15 cards: 400
+  // gems for 15 cards, 1200 for 5 (checked on Steam's own creator page, 2026-11-28).
+  const SET_GEMS = 6000;
+  const SET_MIN = 5, SET_MAX = 15;
+  const MIN_PACK_GEMS = SET_GEMS / SET_MAX;
+  // A pack's cheapest listing says what packs sell for only when several are listed. A lone listing
+  // is often far above anything that sells: on 2026-11-29, the twelve best margins among the 100
+  // most-traded packs were all single listings, like Help! I'm Turning Into A Mermaid! at $4.45,
+  // whose buy orders were at A$0.47 the day before.
+  const SHOP_MIN_LISTINGS = 5;
+
+  // A pack's cost in gems, from the number of cards in the set.
+  function packGems(cards) {
+    return cards > 0 ? Math.round(SET_GEMS / cards) : null;
+  }
+
+  // The number of cards in a set, from how many Search lists. Search leaves out a card nobody is
+  // selling, so a count under 5 is taken as 5, which prices the pack at its dearest, 1200 gems.
+  function setSize(listed) {
+    const n = parseInt(listed, 10);
+    return n > 0 ? Math.min(SET_MAX, Math.max(SET_MIN, n)) : null;
+  }
+
+  // Playing a game drops "about half the number of cards in that game's set", in Steam's FAQ
+  // (Half-Life 2: 8 cards, 4 drops). An odd set is taken to round up, which the FAQ does not say.
+  function cardDrops(cards) {
+    return cards > 0 ? Math.ceil(cards / 2) : 0;
+  }
+
+  // Search's packs as games that could be worth buying for them, best margin first: those with at
+  // least 5 listings whose cheapest, at Search's US price after fees, beats the fewest gems a pack
+  // can cost (400) at a Sack of Gems' US price. One row a game, the first Search gave. owned: a Set
+  // of appids to leave out, or null. -> [{a: appid, h: the pack's market name, n: the game, u: US
+  // cents, l: listings, m: that margin in US cents}].
+  function shopCandidates(rows, owned, sackUsd, w) {
+    if (!(sackUsd > 0)) return [];
+    const perGem = receivedForBuyerPays(sackUsd, w) / SACK_GEMS, out = [], seen = new Set();
+    for (const r of rows || []) {
+      const h = String((r && r.strHash) || ''), a = parseInt(h.split('-')[0], 10);
+      const u = Math.round((parseMoney(r && r.strMinSellSubtotal) || 0) * 100);
+      if (!(a > 0) || !(u > 0) || seen.has(a)) continue;
+      seen.add(a);
+      const l = parseInt(r.cSellOrders, 10) || 0;
+      if ((owned && owned.has(a)) || l < SHOP_MIN_LISTINGS) continue;
+      const m = Math.round(receivedForBuyerPays(u, w) - MIN_PACK_GEMS * perGem);
+      if (!(m > 0)) continue;
+      const desc = r.asset_description || {};
+      const n = unescapeHtml(desc.name || h.slice(String(a).length + 1)).replace(/\s*Booster Pack$/, '').trim();
+      out.push({ a, h, n: n || `App ${a}`, u, l, m });
+    }
+    return out.sort((x, y) => y.m - x.m || y.l - x.l);
+  }
+
+  // The store country whose prices a wallet in each of Steam's currencies pays. Steam prices the
+  // euro countries alike, so Germany stands for them all.
+  const STORE_COUNTRY = {
+    1: 'US', 2: 'GB', 3: 'DE', 4: 'CH', 5: 'RU', 6: 'PL', 7: 'BR', 8: 'JP', 9: 'NO', 10: 'ID', 11: 'MY', 12: 'PH', 13: 'SG',
+    14: 'TH', 15: 'VN', 16: 'KR', 17: 'TR', 18: 'UA', 19: 'MX', 20: 'CA', 21: 'AU', 22: 'NZ', 23: 'CN', 24: 'IN', 25: 'CL',
+    26: 'PE', 27: 'CO', 28: 'ZA', 29: 'HK', 30: 'TW', 31: 'SA', 32: 'AE', 34: 'AR', 35: 'IL', 37: 'KZ', 38: 'KW', 39: 'QA',
+    40: 'CR', 41: 'UY',
+  };
+
+  // A game as the store's IStoreBrowseService/GetItems describes it: {p: its price in cents, o:
+  // before any discount, pct: the discount, end: when the first discount ends (ms), or 0}; {free:
+  // true, p: 0}; {off: true} when the store shows it but sells no copy; {none: true} when the store
+  // shows nothing. Seen on 2026-11-29: Digimon at 649 of 6495, 90% off until 3 Dec, 17:00 UTC.
+  function storeOffer(item) {
+    if (!item || item.success !== 1 || !item.visible) return { none: true };
+    if (item.is_free) return { free: true, p: 0 };
+    const b = item.best_purchase_option, p = parseInt(b && b.final_price_in_cents, 10);
+    if (!(p >= 0)) return { off: true };
+    const ends = (b.active_discounts || []).map(x => Number(x && x.discount_end_date) * 1000).filter(t => t > 0);
+    return { p, o: parseInt(b.original_price_in_cents, 10) || p, pct: Number(b.discount_pct) || 0, end: ends.length ? Math.min(...ends) : 0 };
+  }
+
+  // What a game's card drops fetch: about half its set, each worth, after fees, the average of the
+  // set's cheapest listings. cents: those listings, in the table's currency. -> {n: drops, each,
+  // total} in cents, or null with nothing to go on.
+  function dropsValue(cards, cents, w) {
+    const n = cardDrops(cards), prices = (cents || []).filter(c => c > 0);
+    if (!n || !prices.length) return null;
+    const each = prices.reduce((s, c) => s + receivedForBuyerPays(c, w), 0) / prices.length;
+    return { n, each: Math.round(each), total: Math.round(each * n) };
+  }
+
+  // Days of making one pack a day and selling it to the best buy order for `net` cents over its
+  // gems, until a game's price, less what its card drops fetch, is earned back: 0 when the drops
+  // cover it, null when the price is not known or a pack sold that way does not pay.
+  function paybackDays(price, drops, net) {
+    if (price == null || !(price >= 0) || !(net > 0)) return null;
+    const left = price - (drops > 0 ? drops : 0);
+    return left <= 0 ? 0 : Math.ceil(left / net);
+  }
+
+  // The games not owned that were looked up, priced like the creator's own (rankPacks), then ranked
+  // by how soon one pack a day pays a game back. list: shopCandidates' rows; sets, by appid: {n: cards
+  // in the set, cu: each card's cheapest listing in US cents}; recs: the packs, as for rankPacks;
+  // store, by appid: storeOffer's answer plus c, its currency; fx: {usd: the table's cents to a US
+  // cent, from: the store prices' currency, rate: the table's cents to one of its cents}. A game is
+  // ranked once its pack and its set are looked up. A free-to-play game drops cards only for money
+  // spent in it (Steam's FAQ: one drop for about every 9 US dollars), so its drops count for nothing.
+  function rankShop(list, sets, recs, store, perGem, w, fx) {
+    const games = [];
+    for (const c of list || []) {
+      const s = sets && sets[c.a];
+      if (s && s.n > 0 && recs && recs[c.a]) games.push({ appid: c.a, name: c.n, gems: packGems(s.n), cool: false, at: '' });
+    }
+    const rows = rankPacks(games, recs, perGem, w);
+    for (const x of rows) {
+      const s = sets[x.g.appid], st = (store && store[x.g.appid]) || null;
+      const priced = !!st && st.p >= 0 && !!fx && fx.rate > 0 && st.c === fx.from;
+      x.cards = s.n;
+      x.s = st;
+      x.price = priced ? Math.round(st.p * fx.rate) : null;
+      x.drops = fx && fx.usd > 0 && !(st && st.free) ? dropsValue(s.n, (s.cu || []).map(u => Math.round(u * fx.usd)), w) : null;
+      x.back = x.price != null && x.net ? paybackDays(x.price, x.drops ? x.drops.total : 0, x.net.now) : null;
+    }
+    return sortPacks(rows, 'back', 1);
+  }
+
+  // Whether a row of games not owned stays out of the table unless asked for: its pack may not be
+  // sellable, does not pay, or pays only listed with no past sales looked up to back that.
+  function shopHidden(x) {
+    const v = packTag(x);
+    return packHidden(x) || !(v === 'pays' || (v === 'listed' && x.r.sy != null));
   }
 
   // ---- cheap gems ----
@@ -1049,6 +1179,11 @@
     .sct-tag.lose { color: #e06b5c; border-color: #6b2f28; background: rgba(224,107,92,.1); }
     .sct-tag.off { color: ${GREY}; border-color: ${SLATE}; border-style: dashed; }
     .sct-packs .sct-t td i.sct-sub { display: block; font-style: normal; font-size: 11px; color: ${GREY}; }
+    .sct-packs .sct-t.shop td.name { max-width: 180px; }
+    .sct-pmode { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; margin-bottom: 8px; }
+    .sct-pmode .sct-seg { margin-bottom: 0; }
+    .sct-packs select { height: 24px; padding: 0 4px; background: #0e1620; border: 1px solid #2a3f5a; border-radius: 3px;
+                        color: ${LIGHT}; font: 12px "Motiva Sans", Arial, sans-serif; }
   `;
 
   function addStyle() {
@@ -3768,9 +3903,23 @@
     unsold: ['off', 'Not selling', 'Some are listed, but nobody has a buy order and none sold in the last year. A pack you list may never sell.'],
     stale: ['off', 'Not selling', 'Listed, it would pay, but none sold in the last year, and no buy order covers the gems. A pack you list may never sell.'],
   };
-  const packJob = { running: false, stop: false, done: 0, total: 0, note: '', error: '', what: 'ranking', draw: () => drawPackStatus() };
-  // all: whether the table shows the packs with none listed and none sold, hidden at first.
-  const packView = { sort: 'now', dir: -1, all: false };
+  // Games you don't own: Steam's most-traded packs are looked through for games whose packs look
+  // worth more than their gems, then the best-looking ones are checked: order book, set and store.
+  const SHOP_DEPTH = 2000;
+  const SHOP_CHECKS = [60, 120, 200];
+  const SET_FRESH = 3 * DAY;
+  const SHOP_COLS = [
+    PACK_COLS[0],
+    ['store', 'Store', 'What the game costs on Steam\'s store in your wallet\'s country, and how long a discount lasts.'],
+    ...PACK_COLS.slice(1, -1),
+    ['back', 'Pays back', 'Days of making one pack a day and selling it to the best buy order until the game has paid for itself, ' +
+      'after what about half its set fetches as card drops. A guess: a pack\'s price can fall as more people make it.'],
+    PACK_COLS[PACK_COLS.length - 1],
+  ];
+  // mode: 'mine' for the games you own, 'shop' for those you don't. One job runs at a time.
+  const packJob = { running: false, stop: false, done: 0, total: 0, note: '', error: '', mode: 'mine', what: 'ranking', draw: () => drawPackStatus() };
+  // all: whether the table shows the rows hidden at first. The page opens on your own games.
+  const packView = { mode: 'mine', sort: 'now', dir: -1, all: false };
   let packBox = null, packData = null, creatorText = null, creatorSig = '';
 
   // What was looked up, kept in local storage: {gem: {t, bid, ask, cur}, games: {appid: {t,
@@ -3779,15 +3928,21 @@
   // s7 and m7, sy and my (units sold in the last week and year, and their medians), lt and lp
   // (when the last one sold, and its price), hc and ht (the sales' currency, when looked up), or hx
   // when that lookup failed}}}. A game with no pack on the market is {t, none}, a failed lookup
-  // {t, err}.
+  // {t, err}. For the games you don't own, also: shop {t, depth, seen: packs looked through, list:
+  // shopCandidates' rows, usd: a Sack's US price, checked, done: when a look last finished}; sets
+  // {appid: {t, n, cu}}; store {appid: storeOffer's answer plus t and c, its currency}; fx {t, from,
+  // to, rate}: Steam's rate from the store's currency to the packs'.
   function loadPacks() {
     if (!packData) packData = readJson('sct.packs', null) || { gem: null, games: {} };
+    for (const k of ['games', 'sets', 'store']) if (!packData[k]) packData[k] = {};
     return packData;
   }
 
   function savePacks() {
     const d = loadPacks(), cut = Date.now() - 3 * DAY;
-    for (const id of Object.keys(d.games)) if (!(d.games[id].t >= cut)) delete d.games[id];
+    for (const k of ['games', 'sets', 'store']) {
+      for (const id of Object.keys(d[k])) if (!(d[k][id].t >= cut)) delete d[k][id];
+    }
     writeJson('sct.packs', d);
   }
 
@@ -3798,10 +3953,14 @@
 
   // The looked-up packs that can be set against the gems: those priced in the gems' currency.
   function packRecs(info, d) {
+    return recsFor(info.games.map(g => g.appid), d);
+  }
+
+  function recsFor(ids, d) {
     const recs = {};
-    for (const g of info.games) {
-      const r = d.games[g.appid];
-      if (r && (r.err || r.none || (d.gem && r.cur === d.gem.cur))) recs[g.appid] = r;
+    for (const id of ids) {
+      const r = d.games[id];
+      if (r && (r.err || r.none || (d.gem && r.cur === d.gem.cur))) recs[id] = r;
     }
     return recs;
   }
@@ -3869,89 +4028,307 @@
     return { t: Date.now(), h: hash, b: tops.bid || 0, a: tops.ask || 0, cb: book.cBuyOrders || 0, cs: book.cSellOrders || 0, cur: book.eCurrency };
   }
 
+  // One run's lookups: each waits until the gap since the last one has passed. paced wraps any
+  // lookup; call is a market lookup without the Steam sign-in.
+  function pacer(gap) {
+    let last = 0;
+    const paced = async fn => {
+      const wait = last + gap * 1000 - Date.now();
+      if (wait > 0) await hold(wait / 1000, null, packJob);
+      try { return await fn(); } finally { last = Date.now(); }
+    };
+    return { paced, call: (path, method, ...args) => paced(() => marketCall(true, path, method, ...args)) };
+  }
+
+  // What gems sell for: a Sack of Gems' order book, in whatever currency Steam answers in here.
+  async function priceGems(state, call) {
+    const ob = await lookup(state, () => call('/market/orderbook', 'Load', 753, SACK_HASH));
+    const book = ob && ob.success && ob.data, tops = bookTops(book);
+    if (!tops.bid) throw new Error('Steam sent no buy orders for Sacks of Gems, so gems cannot be priced. Try again later.');
+    return { t: Date.now(), bid: tops.bid, ask: tops.ask, cur: book.eCurrency };
+  }
+
+  // A game's pack into d.games, unless looked up within the hour. seed stands in for a record
+  // when there is none: {h}, the pack's market name, when Search gave it. run.failed counts the
+  // lookups that failed in a row; five stop the run.
+  async function packOf(g, d, call, state, run, seed) {
+    const old = d.games[g.appid] || seed;
+    if (freshPack(old, d)) return;
+    packJob.note = g.name;
+    drawPackStatus();
+    try {
+      d.games[g.appid] = await lookup(state, () => loadPack(g, old, call));
+      run.failed = 0;
+    } catch (e) {
+      if (e === STOP || e.fatal) throw e;
+      d.games[g.appid] = { t: Date.now(), err: e.message, h: old && old.h };
+      if (++run.failed >= 5) throw new Error(`Five lookups failed in a row (${e.message}). Check the connection, then ${run.again}.`);
+    }
+  }
+
+  // Past sales, one lookup each that holds the whole history, for the rows given, unless looked up
+  // within the hour in the gems' currency. Each is a much larger lookup than an order book.
+  async function loadSales(rows, d, call, state) {
+    const todo = rows.filter(x => !(x.r.ht && x.r.sy != null && Date.now() - x.r.ht < PACK_FRESH && x.r.hc === d.gem.cur));
+    packJob.total += todo.length;
+    for (const x of todo) {
+      packJob.note = `Past sales · ${x.g.name}`;
+      drawPackStatus();
+      try {
+        const ph = await lookup(state, () => call('/market/actions', 'QueryPriceHistory', 753, x.r.h));
+        // No list of sales at all is a failed lookup, not "none sold": the pack stays unjudged.
+        if (!(ph && Array.isArray(ph.prices))) throw new Error('Steam sent no sales for this pack.');
+        const points = apiPoints(ph.prices), now = Date.now(), last = lastSale(points);
+        const week = recentSales(points, 7, now), year = recentSales(points, MARKET_DAYS, now);
+        Object.assign(x.r, {
+          s7: week.units, m7: week.median, sy: year.units, my: year.median,
+          lt: last && last.t, lp: last && last.price, hc: ph.ecurrency, ht: now,
+        });
+        delete x.r.hx;
+      } catch (e) {
+        if (e === STOP || e.fatal) throw e;
+        x.r.hx = e.message;
+      }
+      packJob.done++;
+      drawPacks();
+    }
+  }
+
   async function runPacks() {
     if (packJob.running) return;
     const info = readCreator();
     if (creatorProblem(info)) {
-      packJob.error = creatorProblem(info);
+      Object.assign(packJob, { error: creatorProblem(info), mode: 'mine' });
       drawPackStatus();
       return;
     }
-    const o = opts(), d = loadPacks(), state = { refused: 0, job: packJob };
-    // Each request waits until the gap since the last one has passed.
-    let last = 0;
-    const call = async (path, method, ...args) => {
-      const wait = last + o.gap * 1000 - Date.now();
-      if (wait > 0) await hold(wait / 1000, null, packJob);
-      try { return await marketCall(true, path, method, ...args); } finally { last = Date.now(); }
-    };
+    const o = opts(), d = loadPacks(), state = { refused: 0, job: packJob }, { call } = pacer(o.gap), run = { failed: 0, again: 'rank again' };
     // Games a pack can be made of today go first, so the rows that matter fill in first.
     const games = info.games.slice().sort((a, b) => a.cool - b.cool);
-    Object.assign(packJob, { running: true, stop: false, done: 0, total: games.length + 1, note: 'What gems sell for', error: '' });
+    Object.assign(packJob, { running: true, stop: false, done: 0, total: games.length + 1, note: 'What gems sell for', error: '', mode: 'mine' });
     drawPackStatus();
-    let failed = 0;
     try {
-      const ob = await lookup(state, () => call('/market/orderbook', 'Load', 753, SACK_HASH));
-      const book = ob && ob.success && ob.data, tops = bookTops(book);
-      if (!tops.bid) throw new Error('Steam sent no buy orders for Sacks of Gems, so gems cannot be priced. Try again later.');
-      d.gem = { t: Date.now(), bid: tops.bid, ask: tops.ask, cur: book.eCurrency };
+      d.gem = await priceGems(state, call);
       packJob.done++;
       drawPacks();
       for (const g of games) {
-        const old = d.games[g.appid];
-        if (!freshPack(old, d)) {
-          packJob.note = g.name;
-          drawPackStatus();
-          try {
-            d.games[g.appid] = await lookup(state, () => loadPack(g, old, call));
-            failed = 0;
-          } catch (e) {
-            if (e === STOP || e.fatal) throw e;
-            d.games[g.appid] = { t: Date.now(), err: e.message, h: old && old.h };
-            if (++failed >= 5) throw new Error(`Five lookups failed in a row (${e.message}). Check the connection, then rank again.`);
-          }
-        }
+        await packOf(g, d, call, state, run);
         packJob.done++;
         if (packJob.done % 10 === 0) savePacks();
         if (packJob.done % 5 === 0) drawPackTable();
         drawPackStatus();
       }
-      // Past sales, one lookup each that holds the whole history: for the rows at the top; for
-      // every pack with none listed or nobody buying, which trades only if some sold in the last
-      // year; and for every pack whose listing would show a profit, which is never priced above
-      // what packs sold for. Each is a much larger lookup.
+      // Past sales: for the rows at the top; for every pack with none listed or nobody buying,
+      // which trades only if some sold in the last year; and for every pack whose listing would
+      // show a profit, which is never priced above what packs sold for.
       const fees = scanFees(d.gem.cur);
       const ranked = rankPacks(games, packRecs(info, d), gemCents(d.gem.bid, fees), fees);
       const check = ranked.filter(x => x.market && x.market !== 'gone' && (!(x.r.a > 0 && x.r.b > 0) || (x.net && x.net.listed > 0)));
-      const top = [...new Set(ranked.filter(x => x.net && !packHidden(x)).slice(0, PACK_TOP).concat(check))]
-        .filter(x => !(x.r.ht && x.r.sy != null && Date.now() - x.r.ht < PACK_FRESH && x.r.hc === d.gem.cur));
-      packJob.total += top.length;
-      for (const x of top) {
-        packJob.note = `Past sales · ${x.g.name}`;
-        drawPackStatus();
-        try {
-          const ph = await lookup(state, () => call('/market/actions', 'QueryPriceHistory', 753, x.r.h));
-          // No list of sales at all is a failed lookup, not "none sold": the pack stays unjudged.
-          if (!(ph && Array.isArray(ph.prices))) throw new Error('Steam sent no sales for this pack.');
-          const points = apiPoints(ph.prices), now = Date.now(), last = lastSale(points);
-          const week = recentSales(points, 7, now), year = recentSales(points, MARKET_DAYS, now);
-          Object.assign(x.r, {
-            s7: week.units, m7: week.median, sy: year.units, my: year.median,
-            lt: last && last.t, lp: last && last.price, hc: ph.ecurrency, ht: now,
-          });
-          delete x.r.hx;
-        } catch (e) {
-          if (e === STOP || e.fatal) throw e;
-          x.r.hx = e.message;
-        }
-        packJob.done++;
-        drawPacks();
-      }
+      await loadSales([...new Set(ranked.filter(x => x.net && !packHidden(x)).slice(0, PACK_TOP).concat(check))], d, call, state);
     } catch (e) {
       if (e !== STOP) packJob.error = e.message;
     }
     savePacks();
     Object.assign(packJob, { running: false, stop: false, note: '' });
+    drawPacks();
+  }
+
+  // ---- games you don't own ----
+  // How many of the best-looking packs a look checks, as chosen on the panel.
+  function shopChecks() {
+    const n = parseInt(pref('sct.shopChecks', ''), 10);
+    return SHOP_CHECKS.includes(n) ? n : SHOP_CHECKS[0];
+  }
+
+  // About how many lookups a look takes: the gems twice, the most-traded packs, each pack checked
+  // and the set of about half of them, past sales for the best, store prices and Steam's rate.
+  function shopLookups(checks) {
+    return 2 + SHOP_DEPTH / 100 + Math.round(checks * 1.5) + 2 * PACK_TOP + 2;
+  }
+
+  // The currency the store's prices are looked up in: the wallet's, else the one the market
+  // answered in, else US dollars.
+  function storeCurrency(d) {
+    const w = wallet().cur;
+    return STORE_COUNTRY[w] ? w : d.gem && STORE_COUNTRY[d.gem.cur] ? d.gem.cur : 1;
+  }
+
+  // How the packs' currency stands to US dollars, which Search prices cards in, and to the store's
+  // prices, by a Sack of Gems' cheapest listing in each. null before gems are priced.
+  function shopFx(d) {
+    if (!d.gem || !(d.gem.ask > 0)) return null;
+    const fx = d.fx && d.fx.to === d.gem.cur ? d.fx : null;
+    return { usd: d.shop && d.shop.usd > 0 ? d.gem.ask / d.shop.usd : null, from: fx ? fx.from : null, rate: fx ? fx.rate : null };
+  }
+
+  // A JSON answer from one of Steam's hosts, sent without the Steam sign-in. A refusal is marked
+  // so that lookup() waits and tries again.
+  async function anonJson(url, who) {
+    const res = await fetch(url, { credentials: 'omit', cache: 'no-store' });
+    if (res.status === 429 || res.status === 403) {
+      const e = new Error(`${who} is refusing lookups for now (${res.status}).`);
+      e.rate = true;
+      throw e;
+    }
+    if (!res.ok) throw new Error(`${who} answered ${res.status}.`);
+    return res.json();
+  }
+
+  // A game's set, from Search: how many cards it has, and each card's cheapest listing in US cents.
+  async function loadSet(appid, call) {
+    const page = await call('/market/actions', 'Search', {
+      appid: 753, filters: { item_class: ['item_class_2'], Game: [`app_${appid}`], cardborder: ['cardborder_0'] },
+      accessoryFilters: {}, sort: 3, direction: 1, count: 20, start: 0,
+    });
+    const n = setSize(page && page.total_count);
+    if (!n) throw new Error('Search found no cards for this game.');
+    const cu = ((page && page.results) || []).map(r => Math.round((parseMoney(r && r.strMinSellSubtotal) || 0) * 100)).filter(c => c > 0);
+    return { t: Date.now(), n, cu };
+  }
+
+  // What the store says of up to 50 games, priced for the country of currency cur. Steam's store
+  // lets steamcommunity.com pages read this (checked 2026-11-29).
+  async function storeItems(ids, cur) {
+    const input = { ids: ids.map(appid => ({ appid })), context: { language: 'english', country_code: STORE_COUNTRY[cur] || 'US', steam_realm: 1 }, data_request: {} };
+    const body = await anonJson(`https://api.steampowered.com/IStoreBrowseService/GetItems/v1/?input_json=${encodeURIComponent(JSON.stringify(input))}`,
+      'Steam\'s store');
+    return (body && body.response && body.response.store_items) || [];
+  }
+
+  // A Sack of Gems' cheapest listing in currency cur, in cents, from the market's older price
+  // lookup, which answers in the currency asked for wherever the lookup comes from. null without one.
+  async function sackIn(cur) {
+    const body = await anonJson(`${location.origin}/market/priceoverview/?appid=753&market_hash_name=${encodeURIComponent(SACK_HASH)}&currency=${cur}`, 'Steam');
+    const c = body && body.success ? Math.round((parseMoney(body.lowest_price) || 0) * 100) : 0;
+    return c > 0 ? c : null;
+  }
+
+  // Games you don't own whose packs look worth making: Steam's most-traded packs, less the games
+  // the creator offers you; the order book of each of the best-looking ones, and its set when a
+  // pack at the fewest gems would pay; past sales for the best; then the store's prices, in the
+  // wallet's country, and Steam's rate between those and the packs' currency.
+  async function runShop() {
+    if (packJob.running) return;
+    const info = readCreator();
+    if (!info) {
+      Object.assign(packJob, { error: creatorProblem(info), mode: 'shop' });
+      drawPackStatus();
+      return;
+    }
+    const o = opts(), d = loadPacks(), state = { refused: 0, job: packJob }, { paced, call } = pacer(o.gap);
+    const run = { failed: 0, again: 'look again' }, checks = shopChecks(), owned = new Set(info.games.map(g => g.appid));
+    Object.assign(packJob, { running: true, stop: false, done: 0, total: shopLookups(checks), note: 'What gems sell for', error: '', mode: 'shop' });
+    drawPackStatus();
+    try {
+      d.gem = await priceGems(state, call);
+      packJob.done++;
+      // A Sack's US price on Search, which prices packs and cards in US dollars.
+      const sp = await lookup(state, () => call('/market/actions', 'Search', {
+        appid: 753, strQuery: 'Sack of Gems', filters: { item_class: ['item_class_7'] }, accessoryFilters: {}, sort: 4, direction: 2, count: 10, start: 0,
+      }));
+      const sr = ((sp && sp.results) || []).find(r => r && r.strHash === SACK_HASH);
+      const usd = sr ? Math.round((parseMoney(sr.strMinSellSubtotal) || 0) * 100) : 0;
+      if (!(usd > 0)) throw new Error('Search did not show what a Sack of Gems costs. Try again later.');
+      packJob.done++;
+      // The most-traded packs, unless a look in the last hour already listed them.
+      if (!(d.shop && d.shop.list && d.shop.depth === SHOP_DEPTH && Date.now() - d.shop.t < PACK_FRESH)) {
+        const rows = [];
+        for (let start = 0; start < SHOP_DEPTH; start += 100) {
+          packJob.note = `Most-traded packs · ${Math.min(SHOP_DEPTH, start + 100).toLocaleString()} of ${SHOP_DEPTH.toLocaleString()}`;
+          drawPackStatus();
+          const page = await lookup(state, () => call('/market/actions', 'Search', {
+            appid: 753, filters: { item_class: ['item_class_5'] }, accessoryFilters: {}, sort: 4, direction: 2, count: 100, start,
+          }));
+          const got = (page && page.results) || [];
+          rows.push(...got);
+          packJob.done++;
+          if (got.length < 100 || start + got.length >= ((page && page.total_count) || 0)) break;
+        }
+        d.shop = { t: Date.now(), depth: SHOP_DEPTH, seen: rows.length, list: shopCandidates(rows, null, usd, CARD_FEES) };
+      }
+      d.shop.usd = usd;
+      const todo = d.shop.list.filter(c => !owned.has(c.a)).slice(0, checks);
+      d.shop.checked = todo.length;
+      delete d.shop.done;
+      // About half the packs need their set; past sales add themselves once they are picked; then
+      // the store's prices and Steam's rate.
+      packJob.total = packJob.done + todo.length + Math.round(todo.length / 2) + 2;
+      const fees = scanFees(d.gem.cur), perGem = gemCents(d.gem.bid, fees);
+      for (const c of todo) {
+        await packOf({ appid: c.a, name: c.n }, d, call, state, run, { h: c.h });
+        packJob.done++;
+        // Its set, which sets the pack's cost in gems, when a pack at the fewest gems would pay.
+        const r = d.games[c.a], set = d.sets[c.a];
+        if (r && !r.err && !r.none && r.cur === d.gem.cur && !(set && Date.now() - set.t < SET_FRESH)) {
+          const best = packNet(MIN_PACK_GEMS, r.b, r.a, perGem, fees);
+          if (best.now > 0 || best.listed > 0) {
+            packJob.note = `Cards · ${c.n}`;
+            drawPackStatus();
+            try {
+              d.sets[c.a] = await lookup(state, () => loadSet(c.a, call));
+              run.failed = 0;
+            } catch (e) {
+              if (e === STOP || e.fatal) throw e;
+              if (++run.failed >= 5) throw new Error(`Five lookups failed in a row (${e.message}). Check the connection, then look again.`);
+            }
+            packJob.done++;
+          }
+        }
+        if (packJob.done % 10 === 0) savePacks();
+        if (packJob.done % 5 === 0) drawPackTable();
+        drawPackStatus();
+      }
+      // Past sales for the packs that pay sold to a buy order, best first, and for those that pay
+      // only listed, which are never priced above what packs sold for.
+      let ranked = rankShop(todo, d.sets, recsFor(todo.map(c => c.a), d), d.store, perGem, fees, shopFx(d));
+      const pays = ranked.filter(x => packTag(x) === 'pays').sort((x, y) => y.net.now - x.net.now).slice(0, PACK_TOP);
+      const listed = ranked.filter(x => packTag(x) === 'listed').sort((x, y) => y.net.listed - x.net.listed).slice(0, PACK_TOP);
+      await loadSales([...new Set(pays.concat(listed))], d, call, state);
+      // The store's prices for every game ranked, in the wallet's country.
+      const cur = storeCurrency(d), now = Date.now();
+      ranked = rankShop(todo, d.sets, recsFor(todo.map(c => c.a), d), d.store, perGem, fees, shopFx(d));
+      const want = ranked.map(x => x.g.appid).filter(id => !(d.store[id] && d.store[id].c === cur && now - d.store[id].t < PACK_FRESH));
+      for (let i = 0; i < want.length; i += 50) {
+        packJob.note = 'Store prices';
+        drawPackStatus();
+        const ids = want.slice(i, i + 50), seen = new Set();
+        const items = await lookup(state, () => paced(() => storeItems(ids, cur)));
+        for (const it of items) {
+          const id = parseInt(it && it.id, 10);
+          if (!ids.includes(id)) continue;
+          d.store[id] = Object.assign(storeOffer(it), { t: Date.now(), c: cur });
+          seen.add(id);
+        }
+        for (const id of ids) if (!seen.has(id)) d.store[id] = { none: true, t: Date.now(), c: cur };
+        packJob.done++;
+        drawPacks();
+      }
+      // Steam's own rate from the store's currency to the packs', from a Sack of Gems priced in both.
+      if (cur === d.gem.cur) d.fx = { t: Date.now(), from: cur, to: cur, rate: 1 };
+      else if (!(d.fx && d.fx.from === cur && d.fx.to === d.gem.cur && Date.now() - d.fx.t < PACK_FRESH)) {
+        packJob.note = `Steam's rate for ${currencyOf(cur)[2]}`;
+        drawPackStatus();
+        let there = null;
+        try {
+          there = await lookup(state, () => paced(() => sackIn(cur)));
+        } catch (e) {
+          if (e === STOP || e.fatal) throw e;
+        }
+        d.fx = there ? { t: Date.now(), from: cur, to: d.gem.cur, rate: d.gem.ask / there } : null;
+        packJob.done++;
+      }
+      d.shop.done = Date.now();
+    } catch (e) {
+      if (e !== STOP) packJob.error = e.message;
+    }
+    savePacks();
+    Object.assign(packJob, { running: false, stop: false, note: '' });
+    drawPacks();
+  }
+
+  function setPackMode(mode) {
+    if (packView.mode === mode) return;
+    Object.assign(packView, mode === 'shop' ? { mode, sort: 'back', dir: 1, all: false } : { mode, sort: 'now', dir: -1, all: false });
     drawPacks();
   }
 
@@ -3962,17 +4339,24 @@
 
   function drawPackStatus() {
     if (!packBox) return;
-    const d = loadPacks(), o = opts(), w = wallet(), info = readCreator(), n = info ? info.games.length : 0;
+    const d = loadPacks(), o = opts(), w = wallet(), info = readCreator(), n = info ? info.games.length : 0, shop = packView.mode === 'shop';
+    for (const a of packBox.querySelectorAll('.sct-pmode a')) a.classList.toggle('active', a.dataset.mode === packView.mode);
+    packBox.querySelector('.sct-pchecks').style.display = shop ? '' : 'none';
     const go = packBox.querySelector('.sct-pgo');
-    go.textContent = packJob.running ? (packJob.stop ? 'Stopping…' : 'Stop') : d.gem ? 'Rank again' : 'Rank my packs';
+    const ranked = info && info.games.some(g => d.games[g.appid]);
+    go.textContent = packJob.running ? (packJob.stop ? 'Stopping…' : 'Stop')
+      : shop ? (d.shop && d.shop.checked != null ? 'Look again' : 'Find games to buy') : ranked ? 'Rank again' : 'Rank my packs';
     go.classList.toggle('go', !packJob.running);
     let text;
     if (packJob.running) {
       const left = (packJob.total - packJob.done) * o.gap;
-      text = `Looking up ${packJob.done} of ${packJob.total}` + (left > 0 ? ` · about ${fmtSpan(left)} left` : '');
+      text = (packJob.mode === packView.mode ? '' : packJob.mode === 'shop' ? 'Finding games to buy · ' : 'Ranking your packs · ') +
+        `Looking up ${packJob.done} of ${packJob.total}` + (left > 0 ? ` · about ${fmtSpan(left)} left` : '');
       if (packJob.note) text += ` · ${packJob.note}`;
-    } else if (packJob.error) {
+    } else if (packJob.error && packJob.mode === packView.mode) {
       text = packJob.error;
+    } else if (shop) {
+      text = shopStatus(d, info, o);
     } else if (creatorProblem(info)) {
       text = creatorProblem(info);
     } else if (d.gem) {
@@ -3992,12 +4376,94 @@
         'another country, which is what a VPN does. The ranking still holds, since gems and packs were priced in the same currency.');
     }
     if (packJob.running) notes.push('Keep this tab in view while it looks up. Browsers slow a hidden tab to about one lookup a minute.');
+    const fx = shop && d.shop && d.shop.done ? shopFx(d) : null;
+    if (fx && !fx.rate) {
+      notes.push(`The store prices games in ${currencyOf(storeCurrency(d))[2]} and the market answered in ${currencyOf(d.gem.cur)[2]}, ` +
+        'and Steam\'s rate between the two did not load, so no game shows how soon it pays back. Look again to try once more.');
+    }
     const goo = info && info.goo;
     if (goo && goo.untradable >= 1) {
       notes.push(`${Math.floor(goo.untradable).toLocaleString()} of your ${Math.floor(goo.total).toLocaleString()} gems are untradable. ` +
         'A pack made from them cannot be sold, so choose tradable gems when you make one.');
     }
     packBox.querySelector('.sct-notes').replaceChildren(...notes.map(t => el('div', { class: 'sct-note', text: t })));
+  }
+
+  // The status line on the games you don't own, when nothing is running.
+  function shopStatus(d, info, o) {
+    if (!info) return creatorProblem(info);
+    if (d.shop && d.shop.checked != null && d.gem) {
+      return (d.shop.done ? `Prices from ${whenOf(d.shop.done)}` : 'Stopped partway') + `, in ${currencyOf(d.gem.cur)[2]}, for the ` +
+        `${d.shop.checked} best-looking packs of games you don't own, out of Steam's ${(d.shop.seen || 0).toLocaleString()} most-traded` +
+        (d.shop.done ? '' : ' · Look again to carry on');
+    }
+    const checks = shopChecks();
+    return `Not looked yet. This looks through Steam's ${SHOP_DEPTH.toLocaleString()} most-traded booster packs for games you don't own, then ` +
+      `checks the ${checks} that look best: each one's order book and set of cards, then past sales and store prices for the best. ` +
+      `${o.gap} s apart and without your Steam sign-in: about ${fmtSpan(shopLookups(checks) * o.gap)}.`;
+  }
+
+  // A date and time the way the browser's language writes one: "4 Dec, 3:30 am".
+  const whenOf = t => new Date(t).toLocaleString([], { day: 'numeric', month: 'short', hour: 'numeric', minute: '2-digit' });
+
+  // What a game costs on the store, in the store's currency: "A$6.49, 90% off until 4 Dec, 3:30 am".
+  function storeText(x) {
+    const st = x.s;
+    if (!st || st.none || st.off) return 'not sold on the store';
+    if (st.free) return 'free to play';
+    return centsText(st.c, st.p) + (st.pct > 0 ? `, ${st.pct}% off` + (st.end ? ` until ${whenOf(st.end)}` : '') : '');
+  }
+
+  // One plain paragraph on the games you don't own. list: the games not owned that a look lists, best
+  // margin first. all: whether the hidden rows are in the table.
+  function shopSummary(ranked, list, cur, d, all) {
+    if (!(d.shop && d.shop.checked != null)) {
+      return 'Find games you don\'t own whose booster packs are worth more than their gems, and how soon making one pack a day ' +
+        'would pay a game back. The Booster Pack Creator only offers games you own.';
+    }
+    const n = d.shop.checked, parts = [];
+    const pays = ranked.filter(x => packTag(x) === 'pays'), listed = ranked.filter(x => packTag(x) === 'listed' && x.r.sy != null);
+    if (pays.length) {
+      parts.push(`${pays.length} of the ${n} packs checked ${pays.length === 1 ? 'is' : 'are'} worth more than ${pays.length === 1 ? 'its' : 'their'} ` +
+        'gems sold straight to a buy order.');
+      const quick = pays.filter(x => x.back != null).sort((x, y) => x.back - y.back || y.net.now - x.net.now);
+      const free = quick.find(x => x.s && x.s.free), paid = quick.find(x => !(x.s && x.s.free));
+      if (free) parts.push(`Free to play: ${free.g.name}, at ${signedCents(cur, free.net.now)} a pack.`);
+      if (paid) {
+        parts.push(`Quickest to pay back: ${paid.g.name}, ${storeText(paid)}` + (paid.back === 0 ? ', which its card drops alone would cover.'
+          : `, in about ${paid.back} ${paid.back === 1 ? 'day' : 'days'} at ${signedCents(cur, paid.net.now)} a pack.`));
+      }
+    } else if (ranked.length) {
+      parts.push(`None of the ${n} packs checked is worth more than its gems sold straight to a buy order.`);
+    }
+    if (listed.length) parts.push(`${listed.length} more only ${listed.length === 1 ? 'pays' : 'pay'} if listed and bought.`);
+    // The packs checked that are not in the table: their order book failed, or even the fewest gems
+    // a pack can cost are worth more than it fetches.
+    const shown = new Set(ranked.map(x => x.g.appid)), left = list.slice(0, n).filter(c => !shown.has(c.a));
+    const failed = left.filter(c => !d.games[c.a] || d.games[c.a].err).length, short = left.length - failed;
+    if (d.shop.done && short) {
+      parts.push(`${short === 1 ? 'One more fetches' : `${short} more fetch`} less than even ${MIN_PACK_GEMS} gems, the fewest a pack can cost.`);
+    }
+    if (failed) parts.push(`${failed === 1 ? 'One' : failed} did not load, and looking again tries ${failed === 1 ? 'it' : 'them'} again.`);
+    const hid = ranked.filter(shopHidden).length;
+    if (hid) {
+      parts.push(all ? `Showing the ${hid === 1 ? 'one' : hid} that ${hid === 1 ? 'doesn\'t' : 'don\'t'} pay, may not sell, or ${hid === 1 ? 'waits' : 'wait'} on past sales.`
+        : `${hid} that ${hid === 1 ? 'doesn\'t' : 'don\'t'} pay, or may not sell, ${hid === 1 ? 'is' : 'are'} hidden.`);
+    }
+    return parts.join(' ');
+  }
+
+  function shopFoot(d) {
+    const sc = storeCurrency(d), fx = shopFx(d);
+    return 'Research only: nothing here buys a game, or makes, lists or buys a pack. The Booster Pack Creator only offers games you own, ' +
+      'one pack a game a day. Pays back is the store price, less what about half the set fetches as card drops (each at the average of ' +
+      'the cards\' cheapest listings, after fees), over what one pack a day nets sold to its best buy order. It is a guess: a pack\'s price ' +
+      `can fall as more people make it, so check Sold before buying a game for its packs. The packs checked have ${SHOP_MIN_LISTINGS} or ` +
+      `more listings, the cheapest furthest above ${MIN_PACK_GEMS} gems, the fewest a pack can cost; each is then set against its own ` +
+      'set\'s cost in gems. ' +
+      `Store prices are the ${STORE_COUNTRY[sc]} store's, in ${currencyOf(sc)[2]}` +
+      (d.gem && sc !== d.gem.cur ? `, turned into ${currencyOf(d.gem.cur)[2]} at Steam's own rate${fx && fx.rate ? '' : ', which did not load'}` : '') +
+      '. Everything is looked up without your Steam sign-in and kept for an hour.';
   }
 
   // One plain paragraph on what the table says. all: whether the hidden rows are in the table.
@@ -4059,8 +4525,9 @@
   function drawPackTable() {
     if (!packBox) return;
     const wrap = packBox.querySelector('.sct-ptable'), sum = packBox.querySelector('.sct-psum'), foot = packBox.querySelector('.sct-pfoot');
-    const d = loadPacks(), info = readCreator();
-    if (creatorProblem(info)) {
+    const d = loadPacks(), info = readCreator(), shop = packView.mode === 'shop';
+    // Games you don't own need only the list of games you do, which may be empty.
+    if (shop ? !info : creatorProblem(info)) {
       wrap.replaceChildren();
       sum.textContent = foot.textContent = '';
       return;
@@ -4068,11 +4535,18 @@
     const cur = d.gem ? d.gem.cur : wallet().cur || 1, fees = scanFees(cur);
     const $ = c => centsText(cur, c);
     const perGem = d.gem ? gemCents(d.gem.bid, fees) : null;
-    const ranked = rankPacks(info.games, packRecs(info, d), perGem, fees);
-    // Packs with none listed and none sold stay out unless asked for: one may yet be an outlier that sells.
-    const hid = ranked.filter(packHidden).length, shown = packView.all ? ranked : ranked.filter(x => !packHidden(x));
-    const rows = packView.sort === 'now' && packView.dir < 0 ? shown : sortPacks(shown, packView.sort, packView.dir);
-    sum.replaceChildren(packSummary(info, ranked, cur, !!d.gem, packView.all));
+    let ranked, list = [];
+    if (shop) {
+      const owned = new Set(info.games.map(g => g.appid));
+      if (d.shop && d.shop.list) list = d.shop.list.filter(c => !owned.has(c.a));
+      ranked = rankShop(list, d.sets, recsFor(list.map(c => c.a), d), d.store, perGem, fees, shopFx(d));
+    } else ranked = rankPacks(info.games, packRecs(info, d), perGem, fees);
+    // Packs with none listed and none sold stay out unless asked for: one may yet be an outlier that
+    // sells. Of the games you don't own, so do those whose packs don't pay.
+    const hidden = shop ? shopHidden : packHidden;
+    const hid = ranked.filter(hidden).length, shown = packView.all ? ranked : ranked.filter(x => !hidden(x));
+    const rows = sortPacks(shown, packView.sort, packView.dir);
+    sum.replaceChildren(shop ? shopSummary(ranked, list, cur, d, packView.all) : packSummary(info, ranked, cur, !!d.gem, packView.all));
     if (d.gem && hid) {
       sum.append(' ', el('a', {
         class: 'sct-pall', text: packView.all ? 'Hide them' : 'Show them',
@@ -4081,10 +4555,10 @@
     }
     const sortBy = key => {
       if (packView.sort === key) packView.dir = -packView.dir;
-      else { packView.sort = key; packView.dir = key === 'name' ? 1 : -1; }
+      else { packView.sort = key; packView.dir = ['name', 'store', 'back'].includes(key) ? 1 : -1; }
       drawPackTable();
     };
-    const head = el('tr', {}, PACK_COLS.map(([key, label, tip]) => el('th', {
+    const head = el('tr', {}, (shop ? SHOP_COLS : PACK_COLS).map(([key, label, tip]) => el('th', {
       class: packView.sort === key && key ? 'sorted' : '', title: tip, onclick: key ? () => sortBy(key) : null,
       text: label + (packView.sort === key && key ? (packView.dir < 0 ? ' ▾' : ' ▴') : ''),
     })));
@@ -4111,10 +4585,42 @@
       }
       return el('td', { title: tip.join(' ') }, kids);
     };
+    // Games you don't own: what the store asks, and how soon a pack a day pays it back.
+    const storeCell = x => {
+      const st = x.s;
+      if (!st) return el('td', { title: 'The store\'s price is not looked up yet.' }, blank());
+      if (st.none || st.off) {
+        return el('td', { title: st.none ? 'Steam\'s store shows nothing for this game.' : 'Steam\'s store shows this game but sells no copy of it now.' },
+          blank(st.none ? 'not on the store' : 'not for sale'));
+      }
+      const tip = st.free ? 'Free to play. Once it is in your library, the creator should offer its pack, but that is not checked.'
+        : `${centsText(st.c, st.p)} on Steam's store` + (st.pct > 0 ? `, ${st.pct}% off ${centsText(st.c, st.o)}` + (st.end ? ` until ${whenOf(st.end)}` : '') : '') +
+          '.' + (st.c !== cur && x.price != null ? ` About ${$(x.price)} at Steam's rate.` : '');
+      return el('td', { title: tip },
+        el('a', { href: `https://store.steampowered.com/app/${x.g.appid}/`, target: '_blank', rel: 'noopener', text: st.free ? 'Free' : centsText(st.c, st.p) }),
+        st.pct > 0 ? el('i', { class: 'sct-sub', text: `−${st.pct}%` + (st.end ? ` to ${new Date(st.end).toLocaleDateString([], { day: 'numeric', month: 'short' })}` : '') }) : null);
+    };
+    const backCell = x => {
+      const { net, s: st, drops } = x;
+      let tip;
+      if (!(net && net.now > 0)) tip = 'Counted only for a pack that pays sold straight to a buy order, and this one doesn\'t.';
+      else if (!st) tip = 'The store\'s price is not looked up yet.';
+      else if (st.none || st.off) tip = 'Steam\'s store does not sell this game.';
+      else if (x.price == null) tip = 'Steam\'s rate between the store\'s currency and the market\'s did not load.';
+      else if (st.free) {
+        tip = `Free to play, so there is nothing to pay back: ${signedCents(cur, net.now)} a pack sold to the buy order, one pack a day. ` +
+          'Free games drop cards only for money spent in them, so no drops are counted.';
+      } else {
+        tip = `${$(x.price)} on the store` +
+          (drops ? `, less about ${$(drops.total)} for its ${drops.n} card drops (about ${$(drops.each)} each after fees)` : ', with its card drops not priced') +
+          `, then ${signedCents(cur, net.now)} a pack sold to the buy order, one pack a day.` + (x.back === 0 ? ' The drops alone cover it.' : '');
+      }
+      return el('td', { title: tip }, x.back == null ? blank() : el('b', { text: x.back === 0 ? 'at once' : `${x.back.toLocaleString()} ${x.back === 1 ? 'day' : 'days'}` }));
+    };
     const goo = info.goo;
     const body = rows.map(x => {
       const { g, r, net, market } = x;
-      const v = packTag(x), tag = v && VERDICTS[v], book = !!market && market !== 'gone', hide = packHidden(x);
+      const v = packTag(x), tag = v && VERDICTS[v], book = !!market && market !== 'gone', hide = hidden(x);
       const notes = [];
       if (g.cool) notes.push(g.at ? `Made today, next from ${g.at}` : 'Made today: one pack a game a day');
       if (goo && goo.tradable != null && g.gems > goo.tradable) {
@@ -4124,20 +4630,28 @@
       const said = marketNote(x);
       if (said) notes.push(said);
       const cost = net ? ` less ${$(Math.round(net.cost))} of gems` : '';
+      const unsure = packHidden(x);
       return el('tr', { class: [g.cool ? 'cool' : '', hide ? 'sus' : ''].join(' ').trim() },
         el('td', { class: 'name', title: g.name },
           el('a', { href: cardUrl((r && r.h) || boosterHash(g.appid, g.name)), target: '_blank', rel: 'noopener', text: g.name }),
           notes.length ? el('i', { title: notes.join('\n'), text: notes.join(' · ') }) : null),
-        el('td', {}, el('b', { text: g.gems.toLocaleString() }), perGem != null ? blank(` ${$(Math.round(g.gems * perGem))}`) : null),
+        shop ? storeCell(x) : null,
+        el('td', { title: shop ? `${x.cards} cards in the set, so a pack costs ${g.gems.toLocaleString()} gems.` : null },
+          el('b', { text: g.gems.toLocaleString() }), perGem != null ? blank(` ${$(Math.round(g.gems * perGem))}`) : null),
         el('td', {}, book && r.b ? [el('b', { text: $(r.b) }), blank(` ×${r.cb.toLocaleString()}`)] : blank(book ? 'none' : '')),
         el('td', {}, signed(net && net.now, net && net.keepNow != null ? `Keep ${$(net.keepNow)} after fees,${cost}` +
-          (hide ? ', if one can be sold at all: none are listed and none sold in the last year' : '') : '', hide)),
+          (unsure ? ', if one can be sold at all: none are listed and none sold in the last year' : '') : '', hide)),
         el('td', {}, book && r.a ? [el('b', { text: $(r.a) }), blank(` ×${r.cs.toLocaleString()}`)] : blank(book ? 'none' : '')),
         el('td', {}, signed(net && net.listed, net && net.listAt ? listTip(r, net, v, cost) : '', v === 'stale' || hide)),
         soldCell(r),
+        shop ? backCell(x) : null,
         el('td', {}, tag ? el('span', { class: 'sct-tag ' + tag[0], title: tag[2], text: tag[1] }) : null));
     });
-    wrap.replaceChildren(el('table', { class: 'sct-t' }, el('thead', {}, head), el('tbody', {}, body)));
+    wrap.replaceChildren(el('table', { class: shop ? 'sct-t shop' : 'sct-t' }, el('thead', {}, head), el('tbody', {}, body)));
+    if (shop) {
+      foot.textContent = shopFoot(d);
+      return;
+    }
     foot.textContent = 'Research only: this never makes, lists or buys a pack. Make one with Steam\'s own button above, then sell it from ' +
       'your inventory. ' + (d.gem ? `Gems count at what a Sack of Gems (${SACK_GEMS.toLocaleString()} gems) fetches sold to its best buy order ` +
       `of ${$(d.gem.bid)}, after fees: ${$(Math.round(perGem * SACK_GEMS))} a sack.` + (d.gem.ask ? ` Buying a sack costs ${$(d.gem.ask)}.` : '') + ' ' : '') +
@@ -4150,13 +4664,33 @@
 
   function initCreator() {
     addStyle();
+    const wi = window.g_rgWalletInfo;
+    if (wi && wi.wallet_currency) learnWallet({ cur: parseInt(wi.wallet_currency, 10) });
+    const checks = el('select', {
+      class: 'sct-pchecks', title: 'How many of the best-looking packs to check. More finds more, but takes longer, and Steam may refuse lookups for a while.',
+      onchange: e => { setPref('sct.shopChecks', e.target.value); drawPackStatus(); },
+    }, SHOP_CHECKS.map(n => el('option', { value: n, text: `Check ${n} packs` })));
+    checks.value = String(shopChecks());
+    const go = () => {
+      if (packJob.running) packJob.stop = true;
+      else if (packView.mode === 'shop') runShop();
+      else runPacks();
+      drawPackStatus();
+    };
     packBox = el('div', { class: 'sct-packs' + (pref('sct.packsShut', '0') === '1' ? ' shut' : '') },
       el('div', { class: 'sct-ph' },
         el('b', { text: 'Card Trader: which pack is worth making' }),
-        el('a', { class: 'sct-btn small go sct-pgo', onclick: () => { if (packJob.running) packJob.stop = true; else runPacks(); drawPackStatus(); } }),
+        el('a', { class: 'sct-btn small go sct-pgo', onclick: go }),
         el('a', { href: traderUrl(), target: '_blank', rel: 'noopener', text: 'Scanner ↗' }),
         el('a', { title: 'Fold or unfold', text: '▾', onclick: () => setPref('sct.packsShut', packBox.classList.toggle('shut') ? '1' : '0') })),
       el('div', { class: 'sct-pb' },
+        el('div', { class: 'sct-pmode' },
+          el('div', { class: 'sct-seg' },
+            el('a', { 'data-mode': 'mine', text: 'Your games', title: 'The games the creator offers you: which pack is worth making today.',
+                      onclick: () => setPackMode('mine') }),
+            el('a', { 'data-mode': 'shop', text: 'Games you don\'t own', title: 'Games whose packs would pay for the game, if you bought it.',
+                      onclick: () => setPackMode('shop') })),
+          checks),
         el('div', { class: 'sct-status' }), el('div', { class: 'sct-bar' }, el('i')), el('div', { class: 'sct-notes' }),
         el('p', { class: 'sct-psum' }), el('div', { class: 'sct-ptable' }), el('p', { class: 'sct-pfoot' })));
     const area = document.querySelector('.booster_creator_area');
