@@ -12,6 +12,8 @@ const names = ['DAY', 'MIN_ASK', 'RECENT_DAYS', 'HOLD_DAYS', 'CARD_FEES', 'amoun
   'SACK_GEMS', 'SACK_HASH', 'unescapeHtml', 'creatorGames', 'jsonEnd', 'parseCreatorInit', 'boosterHash', 'bookTops', 'gemCents',
   'packNet', 'packVerdict', 'MARKET_DAYS', 'packMarket', 'packHidden', 'packCap', 'packTag', 'signedCents', 'recentSales', 'lastSale',
   'sortPacks', 'rankPacks', 'listingOf', 'ownListing', 'cardRecord', 'cardCurrencies',
+  'SET_GEMS', 'MIN_PACK_GEMS', 'packGems', 'setSize', 'cardDrops', 'shopCandidates', 'CURRENCIES', 'STORE_COUNTRY', 'storeOffer',
+  'dropsValue', 'paybackDays', 'rankShop', 'shopHidden',
   'GOO_TYPES', 'FOIL_TIMES', 'gooClasses', 'perThousand', 'foilCouldPay', 'underSack', 'rankGems'];
 const h = new Function(src.slice(start, end) + '\nreturn { ' + names.join(', ') + ' };')();
 const w = h.CARD_FEES;
@@ -472,6 +474,134 @@ assert.deepStrictEqual(h.cardRecord(driverBook, null, now).lv, []);
 assert.deepStrictEqual(h.cardCurrencies({ a: { cur: 9 }, b: { cur: 9 }, c: { cur: 21 }, d: { err: 'x' }, e: { cur: 21, err: 'x' } }),
   { 9: 2, 21: 1 });
 assert.deepStrictEqual(h.cardCurrencies(null), {});
+
+// ---- games to buy for their packs ----
+// 6000 gems over the set: 400 for 15 cards, 667 for 9, 1200 for 5.
+assert.strictEqual(h.MIN_PACK_GEMS, 400);
+assert.deepStrictEqual([15, 11, 9, 7, 5].map(h.packGems), [400, 545, 667, 857, 1200]);
+assert.strictEqual(h.packGems(0), null);
+// Search leaves out a card nobody sells, so too few cards counts as the smallest set.
+assert.deepStrictEqual([15, '12', 3, 20, 0, null].map(h.setSize), [15, 12, 5, 15, null, null]);
+// About half the set drops: Half-Life 2's 8 cards drop 4. Odd sets round up.
+assert.deepStrictEqual([8, 15, 5, 0].map(h.cardDrops), [4, 8, 3, 0]);
+
+// Search's packs, US prices. A Sack at 65 cents leaves 58 after fees, so 400 gems are worth 23.2
+// cents. Digimon's cheapest pack at $1.17 keeps 102: 79 over the fewest gems. Team Fortress 2's at
+// 15 cents keeps 13, under them. An owned game, a second pack of a game already seen, a row with no
+// price, and packs with under 5 listings drop out: a lone listing at $4.45 is the kind that never
+// sells. A row without its description is named from its market name.
+const searchPacks = [
+  { strHash: '440-Team Fortress 2 Booster Pack', strMinSellSubtotal: '$0.15', cSellOrders: 5000, asset_description: { name: 'Team Fortress 2 Booster Pack' } },
+  { strHash: '1042550-Digimon Story Cyber Sleuth: Complete Edition Booster Pack', strMinSellSubtotal: '$1.17', cSellOrders: 699,
+    asset_description: { name: 'Digimon Story Cyber Sleuth: Complete Edition Booster Pack' } },
+  { strHash: '730-Counter-Strike 2 Booster Pack', strMinSellSubtotal: '$0.50', cSellOrders: 900 },
+  { strHash: '1042550-Digimon Story Cyber Sleuth: Complete Edition Booster Pack', strMinSellSubtotal: '$9.00', cSellOrders: 10 },
+  { strHash: '500002-Tom & Jerry Booster Pack', strMinSellSubtotal: '$0.60', cSellOrders: 5, asset_description: { name: 'Tom &amp; Jerry Booster Pack' } },
+  { strHash: '600-Some Game Booster Pack', strMinSellSubtotal: '$2.00', cSellOrders: 6 },
+  { strHash: '4115180-Help! I\'m Turning Into A Mermaid! Booster Pack', strMinSellSubtotal: '$4.45', cSellOrders: 1 },
+  { strHash: '800-Few Sellers Booster Pack', strMinSellSubtotal: '$1.40', cSellOrders: 4 },
+  { strHash: '700-No Price Booster Pack', strMinSellSubtotal: '', cSellOrders: 20 },
+  { strHash: 'junk', strMinSellSubtotal: '$5.00', cSellOrders: 20 },
+];
+assert.deepStrictEqual(h.shopCandidates(searchPacks, new Set([730]), 65, w), [
+  { a: 600, h: '600-Some Game Booster Pack', n: 'Some Game', u: 200, l: 6, m: 152 },
+  { a: 1042550, h: '1042550-Digimon Story Cyber Sleuth: Complete Edition Booster Pack', n: 'Digimon Story Cyber Sleuth: Complete Edition', u: 117, l: 699, m: 79 },
+  { a: 500002, h: '500002-Tom & Jerry Booster Pack', n: 'Tom & Jerry', u: 60, l: 5, m: 30 },
+]);
+// Not owned, Counter-Strike 2's pack at 50 cents keeps 44: 21 over the gems.
+assert.deepStrictEqual(h.shopCandidates(searchPacks, null, 65, w).map(c => [c.a, c.m]), [[600, 152], [1042550, 79], [500002, 30], [730, 21]]);
+assert.deepStrictEqual(h.shopCandidates(searchPacks, null, 0, w), []);
+assert.deepStrictEqual(h.shopCandidates(null, null, 65, w), []);
+
+// Every currency Steam prices in has a store country to look prices up for.
+assert.deepStrictEqual(Object.keys(h.CURRENCIES).filter(c => !h.STORE_COUNTRY[c]), []);
+assert.deepStrictEqual([21, 9, 3].map(c => h.STORE_COUNTRY[c]), ['AU', 'NO', 'DE']);
+
+// The store's own answers on 2026-11-29, from Australia, cut down.
+const storeDigimon = {
+  item_type: 0, id: 1042550, success: 1, visible: true, name: 'Digimon Story Cyber Sleuth: Complete Edition', appid: 1042550, type: 0,
+  best_purchase_option: {
+    packageid: 347330, final_price_in_cents: '649', original_price_in_cents: '6495', formatted_final_price: 'A$ 6.49', discount_pct: 90,
+    active_discounts: [{ discount_amount: '5846', discount_description: '#discount_desc_preset_special', discount_end_date: 1796317200 }],
+  },
+};
+assert.deepStrictEqual(h.storeOffer(storeDigimon), { p: 649, o: 6495, pct: 90, end: 1796317200000 });
+assert.deepStrictEqual(h.storeOffer({ id: 2965680, success: 1, visible: true, best_purchase_option: { final_price_in_cents: '3212', formatted_final_price: 'A$ 32.12' } }),
+  { p: 3212, o: 3212, pct: 0, end: 0 });
+assert.deepStrictEqual(h.storeOffer({ id: 440, success: 1, visible: true, name: 'Team Fortress 2', is_free: true }), { free: true, p: 0 });
+assert.deepStrictEqual(h.storeOffer({ id: 99999999, success: 15, visible: false, name: '', appid: 0 }), { none: true });
+assert.deepStrictEqual(h.storeOffer({ id: 5, success: 1, visible: true, name: 'Coming soon' }), { off: true });
+assert.deepStrictEqual(h.storeOffer(null), { none: true });
+// Two discounts at once: the price goes up when the first one ends.
+assert.strictEqual(h.storeOffer({ success: 1, visible: true, best_purchase_option: { final_price_in_cents: '500', discount_pct: 50,
+  active_discounts: [{ discount_end_date: 2000 }, { discount_end_date: 1000 }] } }).end, 1000000);
+
+// Card drops: 8 of a 15-card set, each at the average of what the cards keep after fees (7, 7, 9, 9, 11).
+assert.deepStrictEqual(h.dropsValue(15, [9, 9, 11, 11, 13], w), { n: 8, each: 9, total: 69 });
+assert.strictEqual(h.dropsValue(15, [], w), null);
+assert.strictEqual(h.dropsValue(0, [9], w), null);
+
+// A$6.49 less 69 of drops, at 69 a pack: 9 days. Drops that cover the price, or a free game: at once.
+assert.strictEqual(h.paybackDays(649, 69, 69), 9);
+assert.strictEqual(h.paybackDays(649, 700, 69), 0);
+assert.strictEqual(h.paybackDays(0, 0, 14), 0);
+assert.strictEqual(h.paybackDays(649, 0, 0), null);
+assert.strictEqual(h.paybackDays(649, 0, -5), null);
+assert.strictEqual(h.paybackDays(null, 0, 69), null);
+
+// Games not owned, ranked by how soon a pack a day pays them back. Digimon: 400 gems at 0.084
+// cost 33.6; sold to the buy order at 118 it keeps 103, so +69 a pack. Its cards at 6 to 8 US
+// cents come to 9 to 12 in A$ at 1.5, and 8 drops fetch 67. A$6.49 less 67, at 69 a pack: 9 days.
+// Malleus: 9 cards, 667 gems; +49 a pack, 5 drops at 73; A$32.12 takes 65 days. A free game pays
+// back at once, and its drops count for nothing: free games drop cards only for money spent. A
+// pack that loses, a game the store doesn't sell, and one priced in another currency than the rate
+// is for show no payback. A game without its set looked up is left out.
+const shopList = [
+  { a: 1042550, n: 'Digimon' }, { a: 2965680, n: 'Malleus' }, { a: 440, n: 'Freebie' }, { a: 7, n: 'Loser' },
+  { a: 8, n: 'Off the store' }, { a: 9, n: 'No set' }, { a: 10, n: 'Kroner' },
+];
+const shopSets = {
+  1042550: { n: 15, cu: [6, 6, 7, 7, 8] }, 2965680: { n: 9, cu: [10, 12] }, 440: { n: 9, cu: [3, 4] }, 7: { n: 5, cu: [3] },
+  8: { n: 15, cu: [] }, 10: { n: 15, cu: [] },
+};
+const shopRecs = {
+  1042550: { b: 118, a: 176, cb: 2207, cs: 699, cur: 21 }, 2965680: { b: 120, a: 150, cur: 21 }, 440: { b: 80, a: 100, cur: 21 },
+  7: { b: 50, a: 60, cur: 21 }, 8: { b: 100, a: 130, cur: 21 }, 9: { b: 200, a: 250, cur: 21 }, 10: { b: 100, a: 130, cur: 21 },
+};
+const shopStore = {
+  1042550: { p: 649, o: 6495, pct: 90, end: 1796317200000, c: 21 }, 2965680: { p: 3212, o: 3212, pct: 0, end: 0, c: 21 },
+  440: { free: true, p: 0, c: 21 }, 7: { p: 199, o: 199, pct: 0, end: 0, c: 21 }, 8: { off: true, c: 21 }, 10: { p: 500, o: 500, pct: 0, end: 0, c: 9 },
+};
+const fx = { usd: 1.5, from: 21, rate: 1 };
+const shopRows = h.rankShop(shopList, shopSets, shopRecs, shopStore, perGem, w, fx);
+assert.deepStrictEqual(order(shopRows), ['Freebie', 'Digimon', 'Malleus', 'Kroner', 'Off the store', 'Loser']);
+assert.deepStrictEqual(shopRows.map(x => [x.g.gems, x.net.now, x.price, x.back]), [
+  [667, 14, 0, 0], [400, 69, 649, 9], [667, 49, 3212, 65], [400, 54, null, null], [400, 54, null, null], [1200, -57, 199, null],
+]);
+// Loser's one card at 3 US cents comes to 5, which keeps 3 after fees.
+assert.deepStrictEqual(shopRows.map(x => x.drops), [null, { n: 8, each: 8, total: 67 }, { n: 5, each: 15, total: 73 }, null, null, { n: 3, each: 3, total: 9 }]);
+assert.strictEqual(shopRows[1].cards, 15);
+assert.strictEqual(shopRows[1].s, shopStore[1042550]);
+assert.strictEqual(shopRows[1].r, shopRecs[1042550]);
+// By the store's price, cheapest first; games with none come last.
+assert.deepStrictEqual(order(h.sortPacks(shopRows, 'store', 1)), ['Freebie', 'Loser', 'Digimon', 'Malleus', 'Kroner', 'Off the store']);
+// Without Steam's rate between the store and the packs, nothing shows a payback; without the US rate, no drops.
+assert.deepStrictEqual(h.rankShop(shopList, shopSets, shopRecs, shopStore, perGem, w, { usd: 1.5, from: 21, rate: null }).map(x => x.back),
+  [null, null, null, null, null, null]);
+assert.deepStrictEqual(h.rankShop(shopList, shopSets, shopRecs, shopStore, perGem, w, { usd: null, from: 21, rate: 1 }).filter(x => x.drops), []);
+// The Kroner game, priced in kroner, gets its payback once the rate is for kroner: 500 × 0.15 = 75, under 2 days of 54.
+const kroner = h.rankShop(shopList, shopSets, shopRecs, shopStore, perGem, w, { usd: 1.5, from: 9, rate: 0.15 }).find(x => x.g.name === 'Kroner');
+assert.deepStrictEqual([kroner.price, kroner.back], [75, 2]);
+
+// Shown at first: packs that pay sold to a buy order, and those that pay only listed once their
+// sales back it. Hidden: packs that lose, may not sell, or wait on their sales.
+assert.deepStrictEqual(shopRows.map(h.shopHidden), [false, false, false, false, false, true]);
+const listedRow = sales => ({ market: 'live', r: Object.assign({ b: 47, a: 670 }, sales), net: { now: -9, listed: 532 } });
+assert.strictEqual(h.shopHidden(listedRow({ s7: 0, sy: 2 })), false);
+assert.strictEqual(h.shopHidden(listedRow({})), true);
+assert.strictEqual(h.shopHidden(listedRow({ s7: 0, sy: 0 })), true);   // stale: none sold in a year
+assert.strictEqual(h.shopHidden({ market: 'none', r: { b: 300, a: 0, s7: 0, sy: 0 }, net: { now: 227, listed: null } }), true);
+assert.strictEqual(h.shopHidden({ market: 'unsure', r: { b: 0, a: 300 }, net: null }), true);
 
 // ---- cheap gems ----
 // Gem values Steam gave on 2026-11-28, item type -> value: a game's cards share the smaller value,

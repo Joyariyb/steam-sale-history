@@ -181,6 +181,44 @@ Prices are kept for an hour, so ranking again within the hour only looks up the 
 When a game has been renamed since its cards came out, the panel finds its pack by searching the
 market instead.
 
+### Games you don't own
+
+The panel opens on **Your games**. Its second tab, **Games you don't own**, looks for games worth
+buying for their packs: packs that sell for more than their gems, and how soon making one a day would
+pay for the game. Press **Find games to buy**. It works in four steps:
+
+1. It reads what gems sell for, and what a Sack of Gems costs in US dollars on the market's search.
+2. It looks through Steam's 2,000 most-traded booster packs, leaving out the games the creator
+   offers you, since you own those.
+3. It checks the packs that look best: those with 5 or more listings whose cheapest listing sits
+   furthest above 400 gems, the fewest a pack can cost. A pack with only one or two listings is left
+   out, since a lone listing is often far above anything that sells. That is 60 packs by default, or
+   120 or 200 from the menu beside the tabs. For each one it reads the order book. When even 400
+   gems would pay, it also reads the game's set of cards, which gives the pack's real cost in gems
+   and what its card drops fetch.
+4. It reads past sales for the best, and then each game's price on Steam's store for your wallet's
+   country.
+
+The table has the same columns as your own games, plus two:
+
+- **Store**: what the game costs on the store, its discount, and when the discount ends. Click it
+  for the store page.
+- **Pays back**: the number of days one pack a day takes to pay for the game, selling each pack to
+  its best buy order. It counts the store price, less what about half the set fetches as card
+  drops, since playing a game drops about half its set. The table is sorted by it.
+
+Only packs that pay sold to a buy order are shown, and packs that pay only listed when past sales
+back that. **Show them** puts the rest back. Pays back is a guess: a pack's price can fall as more
+people make it, so check **Sold** before buying a game for its packs. The Booster Pack Creator only
+offers games you own, one pack a game a day.
+
+Checking 60 packs takes about 7 minutes. The list of packs is kept for an hour, so a second look
+within the hour only checks the packs.
+
+The market may answer in another currency than your wallet's, as it does through a VPN. Then each
+store price is turned into the market's currency at Steam's own rate, from what a Sack of Gems costs
+in each.
+
 ### Cheap gems
 
 Open https://steamcommunity.com/market/#cheap-gems, or the scanner's **Cheap gems** tab, then
@@ -255,6 +293,8 @@ button, which still need a signed-in look.
 The Booster Pack Creator panel was tested against a mock of the creator page, built the way
 Steam's own page script sets it up, with some prices captured from the live market. Where it sits
 on the real page, and that it reads your games and gems there, still need a signed-in look.
+The Games you don't own tab was tested the same way. Steam's store does let steamcommunity.com
+pages read its prices, but that was checked from outside a browser, not from the creator page.
 
 The gem scan was tested against a mock of the market's search, order books and gem values, built
 from answers the live market gave on 2026-11-28. It has not yet run on the live market.
